@@ -14,6 +14,7 @@
 #   GGUF_MMPROJ       vision projector filename in the same repo   -> --mmproj
 #   GGUF_DRAFT        speculative drafter filename in same repo    -> -md ... -ngld 99
 #   GGUF_SPEC_TYPE    speculative implementation                   -> --spec-type
+#                     (set alone = self-speculation, e.g. draft-mtp off the GGUF's own head)
 #   GGUF_DRAFT_MAX    draft tokens per step                        -> --spec-draft-n-max
 #   GGUF_SPLIT_MODE   layer|row|none, for multi-GPU                -> -sm
 #   GGUF_TENSOR_SPLIT proportion per GPU, e.g. "1,1"               -> -ts
@@ -93,9 +94,13 @@ TOTAL_CTX=$((CTX * NP))
 # No --draft-max is needed for DFlash: llama.cpp reads dflash.block_size from the GGUF
 # and clamps n_max to block_size-1 with a warning (it does NOT assert, unlike the
 # DSpark path in bonsai-serve.sh, which must be told the block size explicitly).
+#
+# GGUF_SPEC_TYPE WITHOUT GGUF_DRAFT is self-speculation off a head inside the main GGUF:
+# `draft-mtp` drafts with the model's own nextn/MTP block (Qwen4-35B-A3B), so there is no
+# -md file and the head follows the main model's -ngl.
 SPEC=""
-if [ -n "$GGUF_DRAFT" ]; then
-    SPEC="-md $DIR/$GGUF_DRAFT -ngld 99"
+[ -n "$GGUF_DRAFT" ] && SPEC="-md $DIR/$GGUF_DRAFT -ngld 99"
+if [ -n "$GGUF_DRAFT" ] || [ -n "$GGUF_SPEC_TYPE" ]; then
     [ -n "$GGUF_SPEC_TYPE" ] && SPEC="$SPEC --spec-type $GGUF_SPEC_TYPE"
     # --spec-draft-n-max, not --draft-max: newer llama.cpp (v0.4.0) turned --draft-max into
     # a hard "argument has been removed" error. b10362 already accepts the new name.
