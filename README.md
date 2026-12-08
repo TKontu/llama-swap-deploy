@@ -68,7 +68,7 @@ Disk speed decides **cold-load time**, since the weights are memory-mapped. Once
 loaded, decode reads RAM, not disk — unless the model is larger than RAM, in which case it
 pages from disk on every token and slows to a crawl.
 
-Currently on `/fast`: `deepseek-v4-flash`, `gpt-oss-120b`, `qwen3.8-flash-next` and
+Currently on `/fast`: `deepseek-v4-flash`, `gpt-oss-120b`, `qwen3.8-flash-next`, `qwen4-35b-a3b` and
 `granite-4.1-30b`. The other large candidates (SPEC-bigmoe §11) should go there too. Don't symlink from `/models` into `/fast`: containers only see paths
 that are mounted into them.
 - Portainer installed and pointed at this host's Docker.
@@ -1106,3 +1106,24 @@ Qwen3.8-27B on one 3090. These entries run its **batch** launcher, pinned to ima
 
   After that, the first request to an `-hq` entry still compiles kernels and CUDA graphs for
   a few minutes. Later starts reuse the cache.
+
+## Qwen4-35B-A3B (llama.cpp, Q8_0, weights on /fast)
+
+Added 2026-12-08. `unsloth/Qwen4-35B-A3B-GGUF` @ `252c8a4e`, `Q8_0` (2 files, 59.99 GB; file 2
+is only the n-gram table). Apache-2.0. Image `llamacpp-qwen4b` (`b12969`, first build with the
+`qwen4` architecture, #33626).
+
+| Model ID | GPUs | VRAM (est.) | Host RAM (est.) | Context | Thinking default |
+|---|---|---|---|---|---|
+| `c0.`/`c2.qwen4-35b-a3b` | one 3090 + RAM (experts of blk 18-39 and the n-gram table) | ~20.3 GiB | ~38 GiB | 1 × 32768 | `reasoning_effort=off` |
+| `qwen4-35b-a3b-split` | **both 3090s** (owns c0 and c2) | ~40 GiB across both | ~20 GiB (n-gram table) | 2 × 32768 | `reasoning_effort=off` |
+
+- **Estimates, not measurements.** Record the first load's VRAM, the CPU/CUDA buffer sizes and
+  tok/s in `gen_config.py`, then fit the expert split (`GGUF_OT`) on the one-card entry.
+- Both thinking defaults are server-side `chat_template_kwargs`; a request can override them.
+- **Pre-download** before the first request (60 GB; a cold fetch blows `healthCheckTimeout`):
+
+  ```bash
+  IMG=ghcr.io/tkontu/llamacpp-qwen4b:latest
+  docker run --rm --entrypoint hf -v /models/hf-cache:/root/.cache/huggingface -v /fast/gguf:/fast-gguf -e HF_XET_CACHE=/fast-gguf/.xet-cache $IMG download unsloth/Qwen4-35B-A3B-GGUF --include "Q8_0/*" --local-dir /fast-gguf/unsloth_Qwen4-35B-A3B-GGUF
+  ```

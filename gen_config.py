@@ -59,6 +59,11 @@ LLAMACPP_QWEN4 = "ghcr.io/tkontu/llamacpp-qwen4:latest"
 # (#30042, 10-06) and GLM5Next MTP (#29928, 10-07), both after b11461. A separate image so
 # Qwen3.8-Flash-Next stays on the build it was fitted on.
 LLAMACPP_GLM5 = "ghcr.io/tkontu/llamacpp-glm5:latest"
+# Mainline llama.cpp at a FIFTH pin (b12969), same Dockerfile.llamacpp, for Qwen4-35B-A3B.
+# `qwen4` (ggml-org/llama.cpp #33626, merged 2026-12-03) is a different architecture from
+# Qwen3.8-Flash-Next's `qwen4exp`; b12969 is that merge commit exactly (compare: identical).
+# It also has `--ple` (#31185, 2026-11-09). A separate image so the older pins stay put.
+LLAMACPP_QWEN4B = "ghcr.io/tkontu/llamacpp-qwen4b:latest"
 # HyperQwen (github.com/syv-ai/HyperQwen, Apache-2.0): a patch series on vLLM 0.31.0 plus a
 # model-preparation pipeline, tuned for Qwen3.8-27B on one 3090. Pinned to its immutable
 # per-commit tag (upstream main ce9615c4, 2026-10-22); `latest` moves on every upstream push.
@@ -251,6 +256,21 @@ GLM53_TEMPLATE_KWARGS = dict(reasoning_effort="low", enable_thinking=False)
 GLM53_SAMPLING = sampling_args(temp=1.0, top_p=0.95, min_p=0.0)
 FLASH_NEXT_SAMPLING = sampling_args(temp=0.7, top_p=0.8, top_k=20, min_p=0.0,
                                     presence_penalty=1.5)
+
+# Qwen4-35B-A3B. The card: thinking is controlled by reasoning_effort (xhigh/high/low/off,
+# default high), and enable_thinking=False is equivalent to reasoning_effort=off. The server
+# default here is OFF (a request's own chat_template_kwargs still wins); both keys are passed so
+# the default holds whichever one the template reads. Sampling is the card's NON-thinking set,
+# verbatim: temperature 0.7, top_p 0.80, top_k 20, min_p 0.0, presence_penalty 1.5.
+QWEN4_TEMPLATE_KWARGS = dict(reasoning_effort="off", enable_thinking=False)
+QWEN4_SAMPLING = sampling_args(temp=0.7, top_p=0.8, top_k=20, min_p=0.0, presence_penalty=1.5)
+# Qwen4-35B-A3B's two-file quants (unsloth): file 2 holds ONLY the 20B per-layer n-gram table
+# (`per_layer_token_embd`, 21.76 GB at Q8_0). It is a lookup, not a matmul, so it always lives in
+# host RAM (the card's own recipe: `-ot per_layer_token_embd=CPU`).
+QWEN4_GGUF = dict(image=LLAMACPP_QWEN4B, storage="fast", repo="unsloth/Qwen4-35B-A3B-GGUF",
+                  hf_file="Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+                  template_kwargs=QWEN4_TEMPLATE_KWARGS, sampling=QWEN4_SAMPLING)
+QWEN4_PLE_CPU = "per_layer_token_embd=CPU"
 
 POOL = [
     # 65536: measured 19882 MiB @ 16800 and 20552 MiB @ 32768 (TP=1, kv_seqs 1,
@@ -482,6 +502,29 @@ POOL = [
     dict(tok="granite-4.1-30b", backend="gguf", image=LLAMACPP, storage="fast",
          repo="unsloth/granite-4.1-30b-GGUF", hf_file="granite-4.1-30b-UD-Q4_K_XL.gguf",
          ctx=16384, par=2, cache_type="q8_0"),
+    # Qwen4-35B-A3B (Qwen, Apache-2.0): hybrid Gated DeltaNet + Qwen Sparse Attention MoE, 35B
+    # total / 3B active (256 experts, 8 routed + 1 shared, expert dim 512), hidden 2048, 40
+    # layers = 10 x (3 DeltaNet + 1 QSA), plus the n-gram table above. Needs the `qwen4`
+    # architecture, hence LLAMACPP_QWEN4B (b12969). One 3090 plus host RAM, Q8_0, no quality cut.
+    #
+    # Q8_0 file 1 = 38,232,743,776 B = 35.6 GiB, which does not fit a card, so routed experts are
+    # split between VRAM and RAM by layer (SPEC-bigmoe's pattern, on one card instead of two).
+    # GGUF_OT, not n_cpu_moe, because the n-gram table needs an override too and gguf-serve.sh
+    # takes only one of the two. ESTIMATE from the card (not measured):
+    #   routed experts: 256 x 3 x 2048 x 512 x 1.0625 B (Q8_0) = 0.80 GiB per layer, 32.0 GiB all
+    #   rest of file 1 (attention, DeltaNet, shared experts, embeddings, lm_head): ~3.6 GiB
+    #   VRAM: 3.6 + 18 layers' experts (blk 0-17) 14.4 + KV 0.7 (32768 tok x ~22.5 KiB: 10 QSA
+    #     layers x 2 KV heads x 256 x 2 x 2 B, plus indexer keys) + DeltaNet state ~0.06
+    #     + compute ~1.5 = ~20.3 GiB of ~23.3 -> ~3 GiB headroom to fit downward from.
+    #   host RAM (mmap off /fast): experts blk 18-39 = 17.6 GiB + n-gram table 20.3 GiB = ~38 GiB
+    #     per loaded card (both cards: ~76 GiB of the 216 GiB VM).
+    #   decode: per token the RAM side reads 22 layers x 8 experts x 3.3 MB = ~0.59 GB; against
+    #     ~100-130 GB/s that is not the limit; expect CPU-matmul/sync bound, ~25-50 tok/s single
+    #     stream (to be measured; full-GPU split entry below is the fast path).
+    # Fit: move the 18 up while VRAM stays <= ~22 GiB at 32768; record the measurement here.
+    # 1 x 32768, not the native 1048576. Text only (no mmproj), no MTP.
+    dict(tok="qwen4-35b-a3b", backend="gguf", **QWEN4_GGUF, ctx=32768, par=1,
+         ot=QWEN4_PLE_CPU + ",blk.1[89].ffn_.*_exps=CPU,blk.[23][0-9].ffn_.*_exps=CPU"),
     # MTP variant (self-speculative) — uncomment to add as its own pool member (needs a load test):
     # dict(tok="qwythos-v2-mtp", backend="gguf", repo="empero-ai/Qwythos-9B-v2-GGUF", hf_file="Qwythos-9B-v2-MTP-Q4_K_M.gguf", ctx=32768),
 ]
@@ -587,6 +630,14 @@ UNGROUPED_GGUF = [
          mmproj="mmproj-F16.gguf",
          ctx=262144, par=1, split_mode="layer", tensor_split="1,1",
          template_kwargs=QWEN38_TEMPLATE_KWARGS, sampling=QWEN38_SAMPLING),
+    # Qwen4-35B-A3B Q8_0 fully on the GPUs, across BOTH 3090s: the fast path for the POOL entry
+    # above (no experts in RAM). Not a default for anything, and it OWNS BOTH CARDS (c0 and c2):
+    # loading it evicts every c0./c2. model, like the other -split entries.
+    #   35.6 GiB (file 1) + KV 2 x 32768 x ~22.5 KiB = 1.4 GiB + compute ~2 x 1.5 = ~40 GiB of
+    #   the ~46.6 GiB two-card budget -> ~6.6 GiB slack. The n-gram table stays in RAM (20.3 GiB).
+    # -sm layer is pipeline parallel (no per-layer PCIe all-reduce); 2 slots x 32768.
+    dict(tok="qwen4-35b-a3b-split", **QWEN4_GGUF, cards=[CARD0, CARD2], ttl=TTL_SOLO,
+         ctx=32768, par=2, split_mode="layer", tensor_split="1,1", ot=QWEN4_PLE_CPU),
     # DeepSeek-V4-Flash (284B total / 13B active) — the first model whose weights do not fit
     # in VRAM at all. Routed experts live in host RAM (--n-cpu-moe); attention, shared experts,
     # KV and the drafter sit on the 3090s. Sized against the ~200 GiB inference-VM RAM, not the
