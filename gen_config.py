@@ -271,6 +271,17 @@ QWEN4_GGUF = dict(image=LLAMACPP_QWEN4B, storage="fast", repo="unsloth/Qwen4-35B
                   hf_file="Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
                   template_kwargs=QWEN4_TEMPLATE_KWARGS, sampling=QWEN4_SAMPLING)
 QWEN4_PLE_CPU = "per_layer_token_embd=CPU"
+# MTP self-speculation off the nextn head packed inside unsloth's Qwen4 GGUFs (no separate
+# drafter file; gguf-serve.sh passes --spec-type alone). n-max 2, not llama.cpp's default 3:
+# community recipe github.com/sudoingX/qwen4-35b-mtp (Apache-2.0), RTX 3090 sweep at UD-IQ4_XS:
+# n1 160.6 / n2 177.7 / n3 172.0 / n4 165.3 tok/s, 80% of drafts accepted at n2 (MTP off:
+# 122.3). `draft-mtp` and the qwen4exp model's MTP block are both in b12969 (common/arg.cpp,
+# src/models/qwen4exp.cpp at that tag); the recipe states b12969+ and measured on b12974.
+QWEN4_MTP = dict(spec_type="draft-mtp", draft_max=2)
+# UD-IQ4_XS (unsloth dynamic, 2 files, 32.04 GB): file 1 20,516,282,464 B = 19.1 GiB (weights +
+# MTP head), file 2 11,520,258,240 B = 10.7 GiB (the n-gram table only, stays in RAM). The
+# recipe measured 18,656 MiB of VRAM for the weights with ALL experts on the GPU.
+QWEN4_IQ4_GGUF = dict(QWEN4_GGUF, hf_file="UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
 
 POOL = [
     # 65536: measured 19882 MiB @ 16800 and 20552 MiB @ 32768 (TP=1, kv_seqs 1,
@@ -523,8 +534,28 @@ POOL = [
     #     stream (to be measured; full-GPU split entry below is the fast path).
     # Fit: move the 18 up while VRAM stays <= ~22 GiB at 32768; record the measurement here.
     # 1 x 32768, not the native 1048576. Text only (no mmproj), no MTP.
+    # MEASURED 2026-12-08 (live smoke test): 0.8 tok/s, unusable: the RAM-side experts make it
+    # sync-bound far below the estimate above. Kept for reference only; not a default for
+    # anything. Use qwen4-35b-a3b-iq4 (one card) or qwen4-35b-a3b-split (both cards) instead.
     dict(tok="qwen4-35b-a3b", backend="gguf", **QWEN4_GGUF, ctx=32768, par=1,
          ot=QWEN4_PLE_CPU + ",blk.1[89].ffn_.*_exps=CPU,blk.[23][0-9].ffn_.*_exps=CPU"),
+    # Qwen4-35B-A3B at UD-IQ4_XS, ALL experts on ONE 3090, MTP on: the one-card fast path, after
+    # github.com/sudoingX/qwen4-35b-mtp (Apache-2.0; 177.7 tok/s MTP on vs 122.3 off on a 3090,
+    # 8K window, f16 KV). Only the n-gram table (10,987 MiB) and token embeddings (333 MiB) stay
+    # in host RAM (~11 GiB per loaded card); llama.cpp keeps those lookups on the CPU anyway,
+    # the -ot makes the table's placement explicit as on the Q8_0 entries.
+    #   VRAM (recipe, MEASURED on a 3090, f16 KV, -fa on, -np 1): weights 18,656 MiB + MTP head
+    #   ~776 MiB at 8K. Validated ceiling (loads AND serves a request, nothing else on the card):
+    #   135,168 tok with MTP n2 at 24,014 MiB. Linear between: (24,014 - 19,432) / 135,168 =
+    #   ~34.7 KiB/token (KV + indexer compute) -> 65536 = 19,432 + ~2,220 = ~21,650 MiB, ~2.9 GiB
+    #   under the card. 65536, not the recipe's 131072: that sits ~0.5 GiB under the ceiling,
+    #   too tight for a shared gateway card. >= 32768 required; 65536 doubles it with headroom.
+    # par=1: speculative decoding is a single-stream speedup, and a second slot would halve the
+    # per-slot window budget. f16 KV: on this build a quantised KV loses ~40% decode deep in the
+    # window (recipe sweep), and 65536 fits at f16. No -bs (GPU sampling, +5-6% in the recipe):
+    # llama.cpp still marks it experimental.
+    dict(tok="qwen4-35b-a3b-iq4", backend="gguf", **QWEN4_IQ4_GGUF, **QWEN4_MTP,
+         ctx=65536, par=1, ot=QWEN4_PLE_CPU),
     # MTP variant (self-speculative) — uncomment to add as its own pool member (needs a load test):
     # dict(tok="qwythos-v2-mtp", backend="gguf", repo="empero-ai/Qwythos-9B-v2-GGUF", hf_file="Qwythos-9B-v2-MTP-Q4_K_M.gguf", ctx=32768),
 ]
@@ -636,8 +667,11 @@ UNGROUPED_GGUF = [
     #   35.6 GiB (file 1) + KV 2 x 32768 x ~22.5 KiB = 1.4 GiB + compute ~2 x 1.5 = ~40 GiB of
     #   the ~46.6 GiB two-card budget -> ~6.6 GiB slack. The n-gram table stays in RAM (20.3 GiB).
     # -sm layer is pipeline parallel (no per-layer PCIe all-reduce); 2 slots x 32768.
-    dict(tok="qwen4-35b-a3b-split", **QWEN4_GGUF, cards=[CARD0, CARD2], ttl=TTL_SOLO,
-         ctx=32768, par=2, split_mode="layer", tensor_split="1,1", ot=QWEN4_PLE_CPU),
+    # MEASURED 2026-12-08 (live smoke test, before MTP): 71 tok/s. MTP n2 added (QWEN4_MTP): the
+    # head is one QSA layer, well under 1 GiB at Q8_0 plus its draft KV, inside the ~6.6 GiB slack.
+    dict(tok="qwen4-35b-a3b-split", **QWEN4_GGUF, **QWEN4_MTP, cards=[CARD0, CARD2],
+         ttl=TTL_SOLO, ctx=32768, par=2, split_mode="layer", tensor_split="1,1",
+         ot=QWEN4_PLE_CPU),
     # DeepSeek-V4-Flash (284B total / 13B active) — the first model whose weights do not fit
     # in VRAM at all. Routed experts live in host RAM (--n-cpu-moe); attention, shared experts,
     # KV and the drafter sit on the 3090s. Sized against the ~200 GiB inference-VM RAM, not the

@@ -1116,7 +1116,23 @@ is only the n-gram table). Apache-2.0. Image `llamacpp-qwen4b` (`b12969`, first 
 | Model ID | GPUs | VRAM (est.) | Host RAM (est.) | Context | Thinking default |
 |---|---|---|---|---|---|
 | `c0.`/`c2.qwen4-35b-a3b` | one 3090 + RAM (experts of blk 18-39 and the n-gram table) | ~20.3 GiB | ~38 GiB | 1 × 32768 | `reasoning_effort=off` |
-| `qwen4-35b-a3b-split` | **both 3090s** (owns c0 and c2) | ~40 GiB across both | ~20 GiB (n-gram table) | 2 × 32768 | `reasoning_effort=off` |
+| `qwen4-35b-a3b-split` | **both 3090s** (owns c0 and c2), MTP n2 | ~41 GiB across both | ~20 GiB (n-gram table) | 2 × 32768 | `reasoning_effort=off` |
+| `c0.`/`c2.qwen4-35b-a3b-iq4` | one 3090, **all experts on GPU**, MTP n2, `UD-IQ4_XS` | ~21.2 GiB | ~11 GiB (n-gram table + token embeddings) | 1 × 65536 | `reasoning_effort=off` |
+
+- **Measured 2026-12-08:** `c0.`/`c2.qwen4-35b-a3b` (Q8_0, experts in RAM) ran at **0.8 tok/s**,
+  unusable; kept for reference, not a default. `qwen4-35b-a3b-split` ran at 71 tok/s before MTP.
+- **`-iq4` is the one-card path**, after the community recipe
+  [sudoingX/qwen4-35b-mtp](https://github.com/sudoingX/qwen4-35b-mtp) (Apache-2.0): 177.7 tok/s
+  with MTP vs 122.3 without on a 3090. MTP is `--spec-type draft-mtp --spec-draft-n-max 2` off the
+  head inside the GGUF (no drafter file; `gguf-serve.sh` now passes `GGUF_SPEC_TYPE` without
+  `GGUF_DRAFT`). `draft-mtp` is in `b12969`, so no image bump. Sizing is in `gen_config.py`.
+- **`/fast` holds `UD-IQ4_XS`** (2 files, 32.04 GB). Pre-download it once before the first
+  `-iq4` request:
+
+  ```bash
+  IMG=ghcr.io/tkontu/llamacpp-mainline:latest
+  docker run --rm --entrypoint hf -v /models/hf-cache:/root/.cache/huggingface -v /fast/gguf:/fast-gguf -e HF_XET_CACHE=/fast-gguf/.xet-cache $IMG download unsloth/Qwen4-35B-A3B-GGUF --include "UD-IQ4_XS/*" --local-dir /fast-gguf/unsloth_Qwen4-35B-A3B-GGUF
+  ```
 
 - **Estimates, not measurements.** Record the first load's VRAM, the CPU/CUDA buffer sizes and
   tok/s in `gen_config.py`, then fit the expert split (`GGUF_OT`) on the one-card entry.
