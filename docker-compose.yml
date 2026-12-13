@@ -62,43 +62,6 @@ services:
       timeout: 5s
       retries: 3
 
-  # Keeps ONCALL_MODEL resident whenever the box has stopped working, without ever
-  # blocking another model — the matrix router evicts it for any other card-0 or
-  # whole-box model, and the wakeup request itself evicts whatever is on card 0. See
-  # scripts/oncall-wakeup.sh and README → "On-call standby model".
-  #
-  # Reuses the llama-swap image (the script is baked in, and curl/awk are present) so
-  # there's no second image to build and no bind mount for Portainer to mangle. It needs
-  # neither GPUs nor the docker socket — only HTTP access to llama-swap, hence host
-  # networking and no `runtime: nvidia`.
-  oncall-wakeup:
-    image: ${LLAMA_SWAP_IMAGE:-ghcr.io/tkontu/llama-swap-deploy:latest}
-    container_name: oncall-wakeup
-    restart: unless-stopped
-    network_mode: host
-    depends_on:
-      - llama-swap
-    entrypoint: ["/usr/local/bin/oncall-wakeup.sh"]
-    environment:
-      # Through the edge, so a deploy drain refuses its wakeup too (a failed wake is retried
-      # after the next idle hour).
-      - LLAMASWAP_URL=http://127.0.0.1:9292
-      # Real model ID, not an alias — the poller matches it against /running.
-      - ONCALL_MODEL=c0.muse-glimmer
-      # Never evict these, whatever the GPUs read: a RAM-offload MoE looks idle on the cards
-      # while it decodes. Must match the bigmoe=True entries — gen_config.py enforces it.
-      - BIGMOE_MODELS=deepseek-v4-flash,gpt-oss-120b,qwen3.8-flash-next,glm-5.3-flash
-      # Both 3090s must sit below IDLE_PCT for this long before the model is woken.
-      # This becomes the effective replacement delay for an idle model, so it is
-      # deliberately long — the 5 h / 10 h TTLs still govern unloading.
-      - IDLE_SECONDS=3600
-      - IDLE_PCT=5
-      - POLL_SECONDS=60
-      # llama-swap API key (shared, one key). Set in Portainer, never in the repo.
-      # Empty until Phase 3 turns `apiKeys` on in config.yaml -- llama-swap REFUSES TO START
-      # with an empty key in that list, so set this before deploying a config that has it.
-      - LLAMASWAP_API_KEY=${LLAMASWAP_API_KEY:-}
-
   # The LAN entry point, on :9292 (docker/edge/Caddyfile, image built by edge-image.yml).
   #   - Forwards everything to llama-swap on 127.0.0.1:9293, streams and websockets included.
   #   - Only loopback clients (media-gateway, an SSH tunnel) may reach ComfyUI

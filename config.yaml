@@ -332,7 +332,7 @@ models:
     cmdStop: docker stop ${MODEL_ID}
     proxy: http://127.0.0.1:${PORT}
     checkEndpoint: /health
-    ttl: 0
+    ttl: 18000
     concurrencyLimit: 4
 
   "c0.granite-4.1-30b":
