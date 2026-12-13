@@ -275,6 +275,17 @@ Three entries for a consumer's model comparison (Iknos `SVC-274`); README → "C
 - [ ] `granite-4.1-30b`: confirm 2 × 16384 at q8_0 KV fits one card.
 - [ ] Poller: with each bigmoe model resident and idle GPUs, confirm no wakeup fires.
 
+## Inkling 2 Mini: one-card planning trial (2026-12-13)
+
+`c0.`/`c2.inkling-2-mini`, see README → "Inkling 2 Mini".
+
+- [ ] Pre-download `UD-Q4_K_XL` + `mmproj-F16` to `/fast/gguf` (README command).
+- [ ] First load (under a `gq` lease): record VRAM, KV and compute buffer sizes in `gen_config.py`.
+- [ ] Smoke: plain chat, one image, one tool call with `tool_choice: "auto"`, and
+  `reasoning_effort: "none"`.
+- [ ] Decode tok/s at a short prompt and near 60k tokens.
+- [ ] Compare with `c2.qwen3.8-27b` on real planning prompts; keep or retire.
+
 ## Ministral 3 14B: one-card SVC-274 arm (2026-10-09)
 
 `c0.`/`c2.ministral-3-14b`: `mistralai/Ministral-3-14B-Instruct-2512` @ `29439f81`, official FP8

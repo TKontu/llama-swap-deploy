@@ -63,6 +63,8 @@ LLAMACPP_GLM5 = "ghcr.io/tkontu/llamacpp-glm5:latest"
 # `qwen4` (ggml-org/llama.cpp #33626, merged 2026-12-03) is a different architecture from
 # Qwen3.8-Flash-Next's `qwen4exp`; b12969 is that merge commit exactly (compare: identical).
 # It also has `--ple` (#31185, 2026-11-09). A separate image so the older pins stay put.
+# Also serves Inkling-2-Mini (`inkling2_loop`, #32694, 2026-11-20): b12969 carries the model, its chat
+# parser and the CUDA fusions up to #33507.
 LLAMACPP_QWEN4B = "ghcr.io/tkontu/llamacpp-qwen4b:latest"
 # HyperQwen (github.com/syv-ai/HyperQwen, Apache-2.0): a patch series on vLLM 0.31.0 plus a
 # model-preparation pipeline, tuned for Qwen3.8-27B on one 3090. Pinned to its immutable
@@ -282,6 +284,15 @@ QWEN4_MTP = dict(spec_type="draft-mtp", draft_max=2)
 # MTP head), file 2 11,520,258,240 B = 10.7 GiB (the n-gram table only, stays in RAM). The
 # recipe measured 18,656 MiB of VRAM for the weights with ALL experts on the GPU.
 QWEN4_IQ4_GGUF = dict(QWEN4_GGUF, hf_file="UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+
+# Inkling-2-Mini. Read off the card repo's chat_template.jinja: reasoning_effort is
+# none|minimal|low|medium|high|xhigh|max (or a number 0-0.99), 0.9 ("high") when unset, and an
+# unknown value raises. `medium` (0.7) as the server default: it is here for planning, so thinking
+# stays on, but llama.cpp has an open bug where it can think without end (#32836). Callers override
+# it per request through chat_template_kwargs, and should always set max_tokens.
+INKLING2_TEMPLATE_KWARGS = dict(reasoning_effort="medium")
+# unsloth's recommended settings: temperature 1.0, top_p 1.0, top_k 0, min_p 0.0.
+INKLING2_SAMPLING = sampling_args(temp=1.0, top_p=1.0, top_k=0, min_p=0.0)
 
 POOL = [
     # 65536: measured 19882 MiB @ 16800 and 20552 MiB @ 32768 (TP=1, kv_seqs 1,
@@ -556,6 +567,30 @@ POOL = [
     # llama.cpp still marks it experimental.
     dict(tok="qwen4-35b-a3b-iq4", backend="gguf", **QWEN4_IQ4_GGUF, **QWEN4_MTP,
          ctx=65536, par=1, ot=QWEN4_PLE_CPU),
+    # Inkling-2-Mini (Thinking Machines, 2026-11-20, Apache-2.0): looped MoE, 26.4B total / ~5.4B
+    # effective active, native vision. A one-card planning candidate, on trial against qwen3.8-27b.
+    # The official instruct weights: not -Base, not a community fine-tune.
+    #
+    # UD-Q4_K_XL: 98.0% same top token as UD-Q8_K_XL (unsloth's table). BF16 is 48.6 GiB, and
+    # UD-Q8_K_XL (21.3 GiB) leaves ~2 GiB for everything else.
+    #
+    # VRAM, one 3090 (~23.3 GiB), ESTIMATE from config.json (not measured):
+    #   weights 16.42 + mmproj-F16 0.60 = 17.0 GiB
+    #   KV f16: 24 layers, the middle 12 (6-17) run three times, each pass with its own cache. Only
+    #   layers 5/11/17/23 are global -> 2 + 2 x 3 = 8 global applications x 8 KV heads x 128 x 2
+    #   (K,V) x 2 B = 32 KiB/token -> 65536 = 2.0 GiB; the local ones are windowed at 1024 (~0.2 GiB)
+    #   = ~19.2 GiB before compute buffers.
+    # The compute buffer is the unknown: the relative-position bias made a mainline build ask for
+    # 32 GiB at 256K (insiderllm.com, 2026-11-26). So start at 65536 and raise it only once measured.
+    #
+    # par=1: one planner at a time; a second slot would double the KV.
+    # No drafter: the DSpark GGUF has an open load bug (llama.cpp #33091).
+    # Known at b12969: tool_choice "required" can loop to max_tokens and "none" can return empty
+    # content (#33667; fix #33785 unmerged on 2026-12-13). The report does not cover "auto".
+    dict(tok="inkling-2-mini", backend="gguf", image=LLAMACPP_QWEN4B, storage="fast",
+         repo="unsloth/Inkling-2-Mini-GGUF", hf_file="Inkling-2-Mini-UD-Q4_K_XL.gguf",
+         mmproj="mmproj-F16.gguf", ctx=65536, par=1,
+         template_kwargs=INKLING2_TEMPLATE_KWARGS, sampling=INKLING2_SAMPLING),
     # MTP variant (self-speculative) — uncomment to add as its own pool member (needs a load test):
     # dict(tok="qwythos-v2-mtp", backend="gguf", repo="empero-ai/Qwythos-9B-v2-GGUF", hf_file="Qwythos-9B-v2-MTP-Q4_K_M.gguf", ctx=32768),
 ]
