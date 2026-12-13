@@ -45,11 +45,18 @@ models:
     unlisted: true
     compat:
       ignoreWebsockets: true
+  "a2.mineru":
+    cmd: python3 fake_mineru.py ${PORT} ${MODEL_ID}
+    proxy: http://127.0.0.1:${PORT}
+    checkEndpoint: /health
+    ttl: 3
+    concurrencyLimit: 32
+    unlisted: true
 routing:
   router:
     use: matrix
     settings:
       matrix:
         sets:
-          cards: "(c0.llm) & (c2.llm | c2.comfyui) & a4.comfyui"
-          wholebox: "(wholebox) & a4.comfyui"
+          cards: "(c0.llm) & (c2.llm | c2.comfyui) & a4.comfyui & a2.mineru"
+          wholebox: "(wholebox) & a4.comfyui & a2.mineru"

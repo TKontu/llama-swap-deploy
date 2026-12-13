@@ -32,9 +32,11 @@ CARD2 = "GPU-094f1ca3-2155-7b04-b5aa-4abae3b5ffeb"   # 3090 "c2"
 # `&` terms in the matrix set.
 CARDS = [("c0", CARD0), ("c2", CARD2)]
 # The one spare RTX A2000 (12 GB), released for ComfyUI on 2026-09-27; labelled after its
-# nvidia-smi index at the time, like c0/c2. The other two A2000s (689f1c3c, 690062e6) still
-# belong to other workloads and must never appear here.
+# nvidia-smi index at the time, like c0/c2.
 A2000_4 = "GPU-037627b2-a49d-77c6-4b97-dc914ce581e9"   # A2000 "a4"
+# MinerU's card, under llama-swap since 2026-12-13 for MinerU ONLY. The last A2000 (690062e6: TEI +
+# Infinity) still belongs to other workloads and must never appear here.
+A2000_2 = "GPU-689f1c3c-d1f7-f348-29d3-90c12a0b5d43"   # A2000 "a2"
 IMAGE = "vllm/vllm-openai:v0.26.0"
 BONSAI = "ghcr.io/tkontu/bonsai-llama:latest"
 # Mainline llama.cpp at a pinned build (Dockerfile.llamacpp). Separate from BONSAI because
@@ -860,6 +862,22 @@ COMFYUI_IGNORE_PATHS = [
 COMFYUI_LIMIT = 64
 
 
+# MinerU (PDF parsing), loaded on request so its A2000 is free the rest of the time. Same image and
+# arguments as the always-on `mineru-api` container it replaces.
+#
+# Idle unload and running parses (read off MinerU 3.1.0, mineru/cli/fast_api.py):
+#   * POST /file_parse keeps its request open until the parse is done, so llama-swap sees it in
+#     flight and never unloads under it.
+#   * POST /tasks answers 202 at once and parses in the background, which llama-swap cannot see.
+#     Every status poll restarts the TTL, so a client that polls is safe. One that submits and stays
+#     away for MINERU_TTL loses the job, and its result, which lives in the container.
+# That is also why there is no a4.mineru: a4 is shared with ComfyUI, whose jobs would evict MinerU
+# between two polls. On a2 nothing competes with it.
+MINERU_IMAGE = "alexsuntop/mineru:3.1.0"
+MINERU_ID = "a2.mineru"      # also hard-coded in docker/edge/Caddyfile
+MINERU_TTL = 900             # 15 min
+MINERU_LIMIT = 32            # MinerU runs 3 parses at once and queues the rest; polls count too
+
 
 def aliases_block(aliases):
     if not aliases:
@@ -1160,6 +1178,34 @@ def comfyui_entry(model_id, gpus, manager):
     )
 
 
+def mineru_entry():
+    # Not an OpenAI server: clients reach it through the edge's MinerU port, which maps MinerU's own
+    # paths onto /upstream/a2.mineru/ (docker/edge/Caddyfile). /health answers before the parse
+    # models are loaded; the first parse loads them.
+    # No --pull=always: the tag is a fixed version and the image is ~18 GB compressed.
+    return (
+        f'  "{MINERU_ID}":\n'
+        f"    cmd: |\n"
+        f"      docker run --rm --name ${{MODEL_ID}}\n"
+        f"      --gpus '\"device={A2000_2}\"'\n"
+        f"      --ipc host\n"
+        f"      --ulimit memlock=-1 --ulimit stack=67108864\n"
+        f"      -e MINERU_MODEL_SOURCE=local\n"
+        f"      -p {LOOPBACK}:${{PORT}}:8000\n"
+        f"      --entrypoint mineru-api\n"
+        f"      {MINERU_IMAGE}\n"
+        f"      --host 0.0.0.0 --port 8000\n"
+        f"      --gpu-memory-utilization 0.8\n"
+        f"    cmdStop: docker stop ${{MODEL_ID}}\n"
+        f"    proxy: http://127.0.0.1:${{PORT}}\n"
+        f"    checkEndpoint: /health\n"
+        f"    ttl: {MINERU_TTL}\n"
+        f"    unloadTimeout: 30\n"
+        f"    concurrencyLimit: {MINERU_LIMIT}\n"
+        f"    unlisted: true\n"
+    )
+
+
 def main():
     # The generated YAML has non-ASCII comments; on Windows the default stdout would mangle
     # them and write CRLF line endings.
@@ -1245,11 +1291,16 @@ def main():
         # c2 joins that card's alternatives; a4 is a slot of its own.
         (card_ids[spec["label"]] if spec["label"] in card_ids else a4_ids).append(model_id)
 
-    # `cards`: any card-0 model AND any card-2 model AND the A2000 model. Subsets are implied,
+    out.append("  # ===== MinerU (PDF parsing, own A2000; reached via the edge — see MINERU_ID) =====")
+    out.append(mineru_entry())
+    # A slot of its own on a2, alongside everything else.
+    own_slot_ids = a4_ids + [MINERU_ID]
+
+    # `cards`: any card-0 model AND any card-2 model AND the A2000 models. Subsets are implied,
     # so any one card alone is allowed too.
-    # `wholebox`: each model that owns both 3090s, alongside the A2000 model. Without this set
+    # `wholebox`: each model that owns both 3090s, alongside the A2000 models. Without this set
     # they would be in no set, which llama-swap reads as "run alone", so they would clear the
-    # A2000 too. Because each wholebox set holds exactly one of them, they still exclude each
+    # A2000s too. Because each wholebox set holds exactly one of them, they still exclude each
     # other and every c0/c2 model.
     # No evict_costs: the slots are disjoint, so for any request there is exactly one cheapest
     # eviction and costs could never change the outcome.
@@ -1265,12 +1316,12 @@ def main():
         out.append(f"            {'& ' if n else ''}({' | '.join(card_ids[label][:1])}")
         out.extend(f"              | {mid}" for mid in card_ids[label][1:])
         out.append("            )")
-    out.extend(f"            & {mid}" for mid in a4_ids)
+    out.extend(f"            & {mid}" for mid in own_slot_ids)
     out.append("          wholebox: >-")
     out.append(f"            ({wholebox_ids[0]}")
     out.extend(f"              | {mid}" for mid in wholebox_ids[1:])
     out.append("            )")
-    out.extend(f"            & {mid}" for mid in a4_ids)
+    out.extend(f"            & {mid}" for mid in own_slot_ids)
 
     print("\n".join(out))
 

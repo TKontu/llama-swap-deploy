@@ -91,6 +91,10 @@ services:
       # own default only applies when the variable is ABSENT -- an empty one makes basic_auth
       # refuse to adapt and the edge would not start at all.
       - EDGE_COMFYUI_BCRYPT
+      # Where the edge serves MinerU's API (docker/edge/Caddyfile). Loopback until the old always-on
+      # MinerU container is removed; then set it to `:8008` as a stack variable. If that port is
+      # still taken, the whole edge fails to start.
+      - EDGE_MINERU_LISTEN=${EDGE_MINERU_LISTEN:-127.0.0.1:9294}
     volumes:
       - edge-state:/state
     healthcheck:
