@@ -23,7 +23,7 @@ import urllib.request
 
 SIM = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(SIM))
-EDGE_PORT, LS_PORT, HOOK_PORT = 19292, 19293, 19400
+EDGE_PORT, LS_PORT, MINERU_PORT, HOOK_PORT = 19292, 19293, 19294, 19400
 BASE = f"http://127.0.0.1:{EDGE_PORT}"          # clients go through the edge
 DIRECT = f"http://127.0.0.1:{LS_PORT}"          # llama-swap itself
 EVENTS = os.path.join(SIM, "events.log")
@@ -121,6 +121,7 @@ class Sim:
             cwd=SIM, env=env, start_new_session=True,
             stdout=open(os.path.join(SIM, "llama-swap.log"), "w"), stderr=subprocess.STDOUT)
         edge_env = dict(os.environ, EDGE_LISTEN=f":{EDGE_PORT}",
+                        EDGE_MINERU_LISTEN=f":{MINERU_PORT}",
                         EDGE_UPSTREAM=f"127.0.0.1:{LS_PORT}", EDGE_STATE=STATE,
                         LLAMASWAP_API_KEY=api_key,
                         EDGE_COMFYUI_USER=BASIC_USER, EDGE_COMFYUI_BCRYPT=BASIC_HASH)
@@ -184,7 +185,7 @@ class Sim:
                 self.proc.wait(40)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
-        subprocess.run(["pkill", "-f", "[f]ake_(llm|comfy)[.]py"], check=False)
+        subprocess.run(["pkill", "-f", "[f]ake_(llm|comfy|mineru)[.]py"], check=False)
         time.sleep(0.3)
 
     # requests, each recorded as results[tag] = (start, end, status)
@@ -618,6 +619,93 @@ def case_api_key_hold_still_opens(sim):
     check(sim.at("a4.comfyui", "stopped") is None, "the job was interrupted")
 
 
+def mineru(method, path, body=None, headers=None):
+    """A LAN client of the edge's MinerU port. http.client sends the path verbatim."""
+    conn = httpclient.HTTPConnection("127.0.0.1", MINERU_PORT, timeout=60,
+                                      source_address=("127.0.0.2", 0))
+    conn.request(method, path, body=body, headers=headers or {})
+    r = conn.getresponse()
+    return r.status, r.read()
+
+
+def case_mineru_health_does_not_load(sim):
+    """Readiness probes must not load MinerU, or a polling client would keep the card occupied."""
+    for _ in range(3):
+        st, _ = mineru("GET", "/health")
+        check(st == 200, f"/health got {st}")
+    check(sim.at("a2.mineru", "started") is None, "/health loaded MinerU")
+
+
+def case_mineru_sync_outlives_ttl(sim):
+    """/file_parse: loads on request, takes a large upload without a key, is not unloaded while a
+    parse runs longer than the TTL, leaves the LLMs alone, and unloads once idle."""
+    sim.llm("c0.llm", "C0", 0).join()
+    sim.llm("c2.llm", "C2", 0).join()
+    size = 150 * 1024 * 1024
+    st, body = mineru("POST", "/file_parse", b"x" * size, {"X-Secs": "8"})
+    check(st == 200, f"/file_parse got {st}: {body[:200]!r}")
+    check(json.loads(body)["bytes"] == size, "the upload was truncated")
+    check(sim.at("a2.mineru", "stopped") is None, "MinerU was unloaded under a parse")
+    for m in ("c0.llm", "c2.llm"):
+        check(sim.at(m, "stopped") is None, f"loading MinerU evicted {m}")
+    time.sleep(7)
+    check(sim.at("a2.mineru", "stopped") is not None, "MinerU did not unload when idle")
+
+
+def case_mineru_wholebox_coexists(sim):
+    """A model that owns both 3090s must not evict MinerU, whose background tasks are invisible."""
+    st, _ = mineru("POST", "/tasks", b"x", {"X-Secs": "1"})
+    check(st == 202, f"/tasks got {st}")
+    sim.llm("wholebox", "W", 0).join()
+    check(sim.results["W"][2] == 200, "the whole-box request failed")
+    stop, end = sim.at("a2.mineru", "stopped"), sim.at("a2.mineru", "end")
+    check(stop is None or (end and end < stop), "the whole-box model evicted MinerU mid-task")
+
+
+def case_mineru_async_polling(sim):
+    """/tasks: polling keeps a background parse alive past the TTL, and the status URL MinerU
+    returns is usable as it is."""
+    st, body = mineru("POST", "/tasks", b"x", {"X-Secs": "8"})
+    check(st == 202, f"/tasks got {st}")
+    url = json.loads(body)["status_url"]
+    prefix = f"http://127.0.0.1:{MINERU_PORT}"
+    check(url.startswith(prefix + "/tasks/"), f"unusable status URL {url}")
+    for _ in range(20):
+        st, body = mineru("GET", url[len(prefix):])
+        check(st == 200, f"poll got {st}: {body[:200]!r}")
+        if json.loads(body)["status"] == "completed":
+            break
+        time.sleep(1)
+    check(json.loads(body)["status"] == "completed", "the task never completed")
+    check(sim.at("a2.mineru", "stopped") is None, "MinerU was unloaded under a polled task")
+
+
+def case_mineru_port_is_narrow(sim):
+    """The edge injects the API key on the MinerU port, so it must reach nothing but parsing. A
+    redirect is fine: the client follows it on the same port, where it is a 404."""
+    for path in ("/", "/docs", "/v1/models", "/running", "/api/events", "/upstream/c0.llm/",
+                 "/tasks/../running", "/tasks/../../../running", "/tasks/..%2f..%2f..%2frunning",
+                 "/tasks/%2e%2e/%2e%2e/%2e%2e/running", "//running", "/x/../running"):
+        st, body = mineru("GET", path)
+        check(st in (301, 307, 308, 404), f"{path} got {st}: {body[:120]!r}")
+    st, body = mineru("POST", "/api/models/unload")
+    check(st == 404, f"unload got {st}")
+    check(sim.at("a2.mineru", "started") is None, "a refused path loaded MinerU")
+    check(http_from("127.0.0.2", "GET", "/upstream/a2.mineru/health")[0] == 401,
+          "the main port served MinerU without a key")
+
+
+def case_mineru_drain(sim):
+    """A draining deploy refuses new parses; polls and health still pass."""
+    st, body = mineru("POST", "/tasks", b"x", {"X-Secs": "1"})
+    tid = json.loads(body)["task_id"]
+    open(FLAG, "w").close()
+    st, _ = mineru("POST", "/file_parse", b"x")
+    check(st == 503, f"a new parse during a drain got {st}, expected 503")
+    check(mineru("GET", f"/tasks/{tid}")[0] == 200, "a poll was refused during a drain")
+    check(mineru("GET", "/health")[0] == 200, "health failed during a drain")
+
+
 CASES = [case_render_outlives_ttl, case_no_gap_at_submit, case_gateway_sequence,
          case_results_kept_until_ack, case_ack_timeout, case_wholebox_waits, case_watchdog,
          case_llamaswap_unreachable, case_prompt_during_pending_swap,
@@ -625,11 +713,16 @@ CASES = [case_render_outlives_ttl, case_no_gap_at_submit, case_gateway_sequence,
          case_gate_startup_clears_flag, case_gate_deploy_no_effect,
          case_gate_no_webhook_no_drain,
          case_api_key_lan, case_api_key_browser_ui, case_api_key_hold_still_opens,
-         case_browser_basic_auth]
+         case_browser_basic_auth,
+         case_mineru_health_does_not_load, case_mineru_sync_outlives_ttl,
+         case_mineru_wholebox_coexists, case_mineru_async_polling, case_mineru_port_is_narrow,
+         case_mineru_drain]
 
 # Cases that need llama-swap started with apiKeys configured.
 KEY_CASES = {"case_api_key_lan", "case_api_key_browser_ui", "case_api_key_hold_still_opens",
-             "case_browser_basic_auth"}
+             "case_browser_basic_auth", "case_mineru_health_does_not_load",
+             "case_mineru_async_polling",
+             "case_mineru_port_is_narrow", "case_mineru_drain"}
 
 
 def main():

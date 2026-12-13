@@ -79,13 +79,13 @@ that are mounted into them.
 |-----|------|------|------|-----|--------------|
 | 0 | RTX 3090 | 24 GB | `GPU-094f1ca3-2155-7b04-b5aa-4abae3b5ffeb` | `06:10` | `c2` (`CARD2`) |
 | 1 | RTX 3090 | 24 GB | `GPU-a8c640ca-4d44-440b-5caf-28eca88ea7c1` | `06:11` | `c0` (`CARD0`) |
-| 2 | RTX A2000 | 12 GB | `GPU-689f1c3c-d1f7-f348-29d3-90c12a0b5d43` | `06:1B` | **off-limits** |
+| 2 | RTX A2000 | 12 GB | `GPU-689f1c3c-d1f7-f348-29d3-90c12a0b5d43` | `06:1B` | `a2` (`A2000_2`) — MinerU only, on request |
 | 3 | RTX A2000 | 12 GB | `GPU-690062e6-be81-ab00-ebd3-7181cafcea4a` | `06:1C` | **off-limits** |
 | 4 | RTX A2000 | 12 GB | `GPU-037627b2-a49d-77c6-4b97-dc914ce581e9` | `08:0D` | `a4` (`A2000_4`) — ComfyUI only |
 
-**A2000s 2 and 3 are dedicated to other, non-LLM workloads. This deployment must never use
-them.** (GPU 2: MinerU, ~10 GiB; GPU 3: TEI (bge-m3) + Infinity (bge-m3 + bge-reranker-v2-m3),
-~4.8 GiB. Matched to cards by memory use on 2026-09-27; they run outside llama-swap.) GPU 4, the spare, was
+**A2000 3 belongs to TEI (bge-m3) + Infinity (bge-m3 + bge-reranker-v2-m3), ~4.8 GiB, outside
+llama-swap. This deployment must never use it.** GPU 2 runs **MinerU only** (`a2.mineru`, ~10 GiB
+while loaded), started on request since 2026-12-13 and free the rest of the time. GPU 4, the spare, was
 released to this deployment on 2026-09-27 for **ComfyUI only** (`a4.comfyui`, see "ComfyUI"
 below); no LLM goes on it.
 
@@ -241,6 +241,7 @@ It forwards everything to llama-swap, streams and websockets included, with two 
   >     | sed -n 's/^EDGE_COMFYUI_BCRYPT=//p')
   > echo "${#v} chars, $(printf '%s' "$v" | tr -cd '$' | wc -c) dollars"
   > ```
+- **MinerU** has its own port (see "MinerU").
 - **While a deploy drains** (`/state/drain` exists), requests that would start new work
   (anything but GET/HEAD/OPTIONS, outside `/api/*`, other than ComfyUI acks) get **503 with
   `Retry-After: 60`**. Requests already in flight are never touched. Clients should retry
@@ -977,6 +978,44 @@ prompt (same seed) returns in ~0.5 s without rendering — vary the seed when be
   Measure it, and record the result here.
 - **Flux.1-schnell:** fp8 (~12 GB of weights) does not fit the A2000. Run it on
   `c2.comfyui`, or use a Q4/Q5 GGUF via ComfyUI-GGUF (not in the image yet).
+
+## MinerU (PDF parsing, loaded on request)
+
+`a2.mineru` runs `alexsuntop/mineru:3.1.0` on GPU 2. It starts on the first parse and unloads 15 min
+after the last request, so the card is free in between. It never evicts an LLM or ComfyUI, and
+nothing evicts it.
+
+Clients use the **edge's MinerU port**, which speaks MinerU's own API and needs no key:
+
+| Path | Behaviour |
+|---|---|
+| `POST /file_parse` | Loads MinerU if needed, answers when the parse is done. **Preferred**: it can't be unloaded mid-parse |
+| `POST /tasks`, `GET /tasks/<id>`, `GET /tasks/<id>/result` | Background parse. Keep polling: see below |
+| `GET /health` | Health of the gateway. Never loads MinerU |
+| anything else | 404 |
+
+- **The first request waits for a cold start**, so client timeouts must cover container start, model
+  load and the parse. Not measured yet.
+- **`/tasks` needs polling.** llama-swap can't see a background parse. Each poll restarts the 15 min;
+  a client that stays away longer loses the job and its result.
+- **One parse load at a time is still the rule** for shared use: take the `gq` lease first.
+- `/upstream/a2.mineru/…` on `:9292` works too, with the API key. Don't poll `/health` there: it
+  loads MinerU and keeps it loaded.
+
+### Switching over from the always-on container
+
+The port defaults to `127.0.0.1:9294`, so deploying this changes nothing for clients by itself.
+
+1. Stop and remove the old container (`mineru-api`) in the stack that owns it. It has
+   `restart: always`, and it holds both `:8008` and the GPU memory that `a2.mineru` needs.
+2. Set the stack variable below and update the stack. Clients keep `http://<host>:8008`.
+
+   ```
+   EDGE_MINERU_LISTEN=:8008
+   ```
+
+> ⚠️ **Order matters.** If something else still holds `:8008`, the edge can't start, and that takes
+> `:9292` down with it.
 
 ## Sampling defaults (llama.cpp entries)
 

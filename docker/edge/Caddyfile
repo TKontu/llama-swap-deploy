@@ -70,3 +70,43 @@
 		}
 	}
 }
+
+# MinerU on its own port, speaking MinerU's own API. It maps exactly the endpoints below onto
+# llama-swap's /upstream/a2.mineru/, so clients keep a plain base URL, and:
+#   * the key is injected: the clients send none, and the port grants parsing and nothing else (the
+#     upstream path is built from the match, never from the raw request path);
+#   * /health answers for the GATEWAY. Sent to MinerU it would load the model, and a client that
+#     polls readiness (Iknos does) would keep the card occupied for good;
+#   * task URLs in MinerU's responses, built from the Host header, stay valid.
+# Loopback by default, because the old always-on MinerU container holds :8008 and a port conflict
+# would stop the whole edge. Set EDGE_MINERU_LISTEN=:8008 once that container is gone.
+{$EDGE_MINERU_LISTEN:127.0.0.1:9294} {
+	route {
+		@health {
+			method GET HEAD
+			path /health
+		}
+		reverse_proxy @health {$EDGE_UPSTREAM:127.0.0.1:9293}
+
+		@drain_new_parse {
+			file {
+				root {$EDGE_STATE:/state}
+				try_files /drain
+			}
+			method POST
+		}
+		header @drain_new_parse Retry-After 60
+		respond @drain_new_parse "Draining for a deploy: no new work accepted, retry later" 503
+
+		@mineru path_regexp mineru ^/(file_parse|tasks|tasks/[0-9A-Fa-f-]+|tasks/[0-9A-Fa-f-]+/result)$
+		handle @mineru {
+			rewrite * /upstream/a2.mineru/{re.mineru.1}
+			reverse_proxy {$EDGE_UPSTREAM:127.0.0.1:9293} {
+				header_up Authorization "Bearer {$LLAMASWAP_API_KEY:}"
+				flush_interval -1
+			}
+		}
+
+		respond "Only /file_parse, /tasks and /health are served here" 404
+	}
+}

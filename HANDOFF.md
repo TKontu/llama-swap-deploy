@@ -26,7 +26,7 @@ GPU layout:
 |---|---|---|
 | 0 | 3090 `c2` | LLMs; `c2.comfyui` only for models over 12 GB |
 | 1 | 3090 `c0` | LLMs (on-call `c0.muse-glimmer`) |
-| 2 | A2000 | MinerU (outside llama-swap) |
+| 2 | A2000 `a2` | `a2.mineru`, loaded on request |
 | 3 | A2000 | TEI + Infinity (outside llama-swap) |
 | 4 | A2000 `a4` | `a4.comfyui` (the default ComfyUI instance) |
 
@@ -37,8 +37,9 @@ GPU layout:
 - **ComfyUI is always cold-loaded** and unloads 5 min after its last job (`ttl: 300`).
 - **Work in progress must never be interrupted:** not by swaps, idle timeouts or deploys.
   Waiting (an LLM behind a render, a deploy behind both) is the accepted price.
-- **MinerU, TEI and Infinity stay outside llama-swap** (llama-swap's 30 s restart drain would cut
-  them). A possible consolidation onto one A2000 is open (see "Later").
+- **MinerU runs on request through llama-swap** (2026-12-13), so its A2000 is free between parses. A
+  restart can cut a long parse after 30 s; the owner manages redeploys around that.
+- **TEI and Infinity stay outside llama-swap** (its 30 s restart drain would cut them).
 - **Clients reach ComfyUI only through media-gateway** (planned, not built), never `/upstream/`.
 - **llama-swap's unload/cancel APIs stay open to the LAN** (owner's choice). Operating rule:
   don't use them while anything runs.
@@ -126,10 +127,8 @@ images and never drains. Deploys are manual until the fix below lands.
 - **`c0.`/`c2.ministral-3-14b` (2026-10-09, SVC-274 one-card arm) is in the config but not yet
   loaded on the host.** Pre-download its weights first (README → "Ministral 3 14B"), then record
   the first load's VRAM/KV lines (TODO → "Ministral 3 14B").
-- **Consolidate MinerU + TEI + Infinity onto one A2000**, which would free a card for llama-swap:
-  - Cap MinerU's vLLM memory reservation (it defaults to `hybrid-auto-engine` and holds ~10 GB).
-  - Drop Infinity's duplicate bge-m3 if nothing uses it (Iknos embeds via TEI).
-  - Measure under a real Iknos ingest; the combined load is ~15 GB today, on a 12 GB card.
+- **Switch MinerU's clients over**: README → "MinerU", TODO → "MinerU on request".
+- Drop Infinity's duplicate bge-m3 if nothing uses it (Iknos embeds via TEI).
 - Propose a queue-aware "busy" check for ComfyUI to llama-swap upstream; if it lands, drop the
   hold.
 - A ComfyUI entry across both 3090s (needs a multi-GPU node pack), only when a model needs more

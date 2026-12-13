@@ -37,8 +37,8 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done
   (evicting the c2 LLM). Both 3090s are allowed later if a model needs them.
 - **Work in progress must never be interrupted.** A render in progress blocks swaps, idle unloads
   and deploys. Anything that would evict it waits for it to finish.
-- MinerU, TEI and Infinity stay **outside** llama-swap: llama-swap's hard-coded 30 s drain on
-  restart would cut their parses and ingest batches. llama-swap gets 2× 3090 + 1 A2000.
+- TEI and Infinity stay **outside** llama-swap: its hard-coded 30 s drain on restart would cut their
+  batches. MinerU was outside for the same reason until 2026-12-13 ("MinerU on request" below).
 
 **Verified with a simulator** (llama-swap v256 with fake upstreams; since Step 3 it lives
 in `tests/sim/`):
@@ -202,9 +202,6 @@ in `tests/sim/`):
 **Later / open:**
 - [ ] A ComfyUI entry across both 3090s (needs a multi-GPU node pack), only when a model needs
   more than 24 GB.
-- [ ] Consolidate MinerU + TEI + Infinity onto one A2000 (cap MinerU's vLLM reservation; drop
-  Infinity's duplicate bge-m3 if unused). Measure under a real Iknos ingest. If it fits, the
-  freed A2000 becomes a llama-swap slot.
 
 ## Storage `/fast` + RAM check (2026-09-15)
 
@@ -274,6 +271,18 @@ Three entries for a consumer's model comparison (Iknos `SVC-274`); README → "C
   from gpt-oss at `low`).
 - [ ] `granite-4.1-30b`: confirm 2 × 16384 at q8_0 KV fits one card.
 - [ ] Poller: with each bigmoe model resident and idle GPUs, confirm no wakeup fires.
+
+## MinerU on request (2026-12-13)
+
+Goal: the A2000 is free for other work between parses. README → "MinerU".
+
+- [ ] Remove the always-on `mineru-api` container, then set `EDGE_MINERU_LISTEN=:8008` (README order).
+- [ ] Measure the cold start: container start to `/health`, and the first parse against the second.
+- [ ] Kyokki's `MINERU_TIMEOUT` is 120 s and falls back to vision on timeout: raise it if the cold
+  start plus a receipt doesn't fit. Check Iknos's `PARSER_TIMEOUT_S` the same way.
+- [ ] Hermes' `mineru_pdf.py` uses `/tasks`: make sure `collect` runs within 15 min of `submit`.
+- [ ] Confirm GPU 2 is empty 15 min after the last parse.
+- [ ] `gq`: map `a2.` to GPU 2 and update the `mineru` service (gpuqueue session).
 
 ## Inkling 2 Mini: one-card planning trial (2026-12-13)
 

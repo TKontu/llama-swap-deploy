@@ -1176,6 +1176,27 @@ models:
     compat:
       ignoreWebsockets: true
 
+  # ===== MinerU (PDF parsing, own A2000; reached via the edge — see MINERU_ID) =====
+  "a2.mineru":
+    cmd: |
+      docker run --rm --name ${MODEL_ID}
+      --gpus '"device=GPU-689f1c3c-d1f7-f348-29d3-90c12a0b5d43"'
+      --ipc host
+      --ulimit memlock=-1 --ulimit stack=67108864
+      -e MINERU_MODEL_SOURCE=local
+      -p 127.0.0.1:${PORT}:8000
+      --entrypoint mineru-api
+      alexsuntop/mineru:3.1.0
+      --host 0.0.0.0 --port 8000
+      --gpu-memory-utilization 0.8
+    cmdStop: docker stop ${MODEL_ID}
+    proxy: http://127.0.0.1:${PORT}
+    checkEndpoint: /health
+    ttl: 900
+    unloadTimeout: 30
+    concurrencyLimit: 32
+    unlisted: true
+
 
 routing:
   router:
@@ -1220,6 +1241,7 @@ routing:
               | c2.comfyui
             )
             & a4.comfyui
+            & a2.mineru
           wholebox: >-
             (Qwen3.6-35B-A3B-AWQ-4bit
               | Qwen3.6-35B-A3B-32k-128seqs
@@ -1232,3 +1254,4 @@ routing:
               | glm-5.3-flash
             )
             & a4.comfyui
+            & a2.mineru
