@@ -22,8 +22,6 @@ whole-box model id. The old pairNN / x2extract / bare-name aliases are retired.
 Regenerate:  python3 gen_config.py > config.yaml
 """
 import json
-import os
-import re
 import sys
 
 # The labels are card identities bound to UUIDs, named after the 3090s' indices at migration.
@@ -137,8 +135,6 @@ TTL_BIGMOE = 28800 # 8 h  — RAM-offload MoE (~145 GiB cold load off NVMe; see 
 #   fork: (none)                                   (Ternary via the PrismML bonsai image entrypoint)
 #   gguf: repo, hf_file, ctx, par                  (standard GGUF via the bonsai image's llama-server)
 #   hyperqwen: env, think_off                      (HyperQwen's batch launcher; env = its knobs)
-# Optional on any backend:
-#   card_ttl: {label: ttl}                         (overrides TTL for that card's entry only)
 # Concurrency is NOT per-model: vLLM members all use CONCURRENCY, GGUF members all
 # use GGUF_PARALLEL. Only override `par` when a model genuinely can't hold the KV.
 # Prefix caching on the Qwen3.5 GDN hybrids: vLLM auto-disables APC for hybrid
@@ -305,9 +301,9 @@ POOL = [
     # reference corpus was built on exactly this server (pair04.qwen3.5-4b, 3090 #2), and the
     # model identity is part of that corpus's pipeline hash, so reingest/migration of it needs
     # the same weights and flags back. Byte-faithful to the retired entry.
-    # Iknos requests c2.qwen3.5-4b by default: c0 carries the on-call muse-glimmer (hermes
+    # Iknos requests c2.qwen3.5-4b by default: c0 often carries muse-glimmer (hermes
     # agent), which any c0 request would evict. c0.qwen3.5-4b is emitted by POOL anyway and is
-    # fine to use when width matters more than the standby.
+    # fine to use when width matters more than keeping it loaded.
     # 32k: measured at 8156 MiB for weights+KV @ 16384x2 (vllm_refs/memory_footprints.json),
     # i.e. ~150 KiB/token — far more than one 32768-token sequence fits the util-0.95 pool.
     # No --enforce-eager: eager costs the most on small models (launch overhead dominates
@@ -474,15 +470,9 @@ POOL = [
          env=dict(INT8_ACT="", EXTRA_ARGS="--kv-cache-dtype auto", MAX_LEN="32768")),
     dict(tok="qwen3.8-27b-hq-fast", backend="hyperqwen", think_off=True,
          env=dict(MAX_LEN="32768")),
-    # Muse-Glimmer-30B — the on-call standby, and an ordinary pool member on both cards.
-    #
-    # `card_ttl={"c0": 0}` preserves the on-call contract: `c0.muse-glimmer` never idle-unloads
-    # (scripts/oncall-wakeup.sh wakes it by that exact ID), while `c2.muse-glimmer` ages out on
-    # the normal TTL. The side effect is that c0.muse-glimmer never idle-unloads when used as a
-    # regular card-0 model either — acceptable, since any other card-0 request still evicts it.
-    #
-    # Still NOT persistent-like: the matrix router evicts it for any other card-0 model or any
-    # whole-box model. That is the design; pinning it would starve card 0.
+    # Muse-Glimmer-30B — an ordinary pool member on both cards. Until 2026-12-13 c0.muse-glimmer was
+    # the on-call standby (ttl 0, reloaded by a poller whenever the 3090s went idle); it now loads on
+    # request and unloads on the normal TTL like everything else.
     #
     # Fits one card with room to spare — MEASURED 20.82 GiB of ~23.3 on 3090 #0 with weights +
     # mmproj + the dflash drafter at the full 131072 context (-np 1). The other 3090 is
@@ -508,7 +498,7 @@ POOL = [
          repo="meta-models/Muse-Glimmer-30B-GGUF",
          hf_file="muse-glimmer-30B-kquant-17gb.gguf",
          mmproj="mmproj-kquant.gguf", draft="dflash-kquant.gguf",
-         spec_type="draft-dflash", ctx=131072, par=1, card_ttl={"c0": 0},
+         spec_type="draft-dflash", ctx=131072, par=1,
          template_kwargs=MUSE_TEMPLATE_KWARGS, sampling=MUSE_SAMPLING),
     # granite-4.1-30b (IBM, 2026-04-30, Apache-2.0) — a dense, non-thinking 30B instruct model,
     # from a different family than both the gemma verifier and the Qwen members. `granite` is an
@@ -712,10 +702,6 @@ UNGROUPED_GGUF = [
     # KV and the drafter sit on the 3090s. Sized against the ~200 GiB inference-VM RAM, not the
     # 48 GiB of VRAM. Full rationale, prerequisites and acceptance targets: SPEC-bigmoe.md.
     #
-    # `bigmoe=True` marks a model the on-call poller must never evict: GPU utilisation is not
-    # an idle signal while the cards wait on RAM. gen_config.py checks these IDs against
-    # BIGMOE_MODELS in docker-compose.yml and refuses to generate if they drift.
-    #
     # NO DSpark drafter: MEASURED on the host 2026-09-16, greedy, 300 tokens. The drafter
     # (10.1 GiB on the GPUs) gave 11.35 tok/s; spending that VRAM on expert layers instead gives
     # 12.3-12.5 tok/s. Acceptance was only 43-51% (mean draft len 2.3-2.5), and it varied enough
@@ -753,7 +739,7 @@ UNGROUPED_GGUF = [
     # Every GiB of that pushes ~1 GiB of experts to RAM (216 GiB available). The practical limit
     # is prefill speed with experts in RAM, not memory: a very long prompt takes a long time.
     # storage="fast": 144.4 GiB does not fit the 88 G left on /models; it lives on /fast.
-    dict(tok="deepseek-v4-flash", bigmoe=True, image=LLAMACPP_V4, cards=[CARD0, CARD2],
+    dict(tok="deepseek-v4-flash", image=LLAMACPP_V4, cards=[CARD0, CARD2],
          ttl=TTL_BIGMOE, storage="fast", repo="unsloth/DeepSeek-V4-Flash-0731-GGUF",
          # 5 shards, 144.4 GiB. Name the FIRST shard; gguf-serve.sh fetches the rest.
          hf_file="UD-Q4_K_XL/DeepSeek-V4-Flash-0731-UD-Q4_K_XL-00001-of-00005.gguf",
@@ -776,7 +762,7 @@ UNGROUPED_GGUF = [
     #   * 16 / "3,1", 14 / "3,1", 14 / "4,1", 12 / "4,1" OOM: the first card takes too many.
     # As for DeepSeek, -ts moves the layer boundary; GPU-resident experts are the LAST layers.
     # No EAGLE3 drafter yet (the repo ships one, 0.8 GiB): A/B it at temperature 0 later.
-    dict(tok="gpt-oss-120b", bigmoe=True, image=LLAMACPP, cards=[CARD0, CARD2],
+    dict(tok="gpt-oss-120b", image=LLAMACPP, cards=[CARD0, CARD2],
          ttl=TTL_BIGMOE, storage="fast", repo="ggml-org/gpt-oss-120b-GGUF",
          hf_file="gpt-oss-120b-MXFP4.gguf",
          ctx=32768, par=4, split_mode="layer", tensor_split="2,1",
@@ -799,7 +785,7 @@ UNGROUPED_GGUF = [
     #   * 28 / "3,1": 18.1 tok/s, 20.7 + 19.9 GiB -> ~3.3 / ~4.1 GiB headroom. SHIPPED.
     #   * 32 / "2,1", 28 / "2,1", 24 / "2,1" OOM (second card); 24 / "3,1" OOM.
     # The per-layer n-gram tables (blk.N.ple_key/ple_value) stay with their layer; at 48 they fit.
-    dict(tok="qwen3.8-flash-next", bigmoe=True, image=LLAMACPP_QWEN4, cards=[CARD0, CARD2],
+    dict(tok="qwen3.8-flash-next", image=LLAMACPP_QWEN4, cards=[CARD0, CARD2],
          ttl=TTL_BIGMOE, storage="fast", repo="unsloth/Qwen3.8-Flash-Next-GGUF",
          hf_file="UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
          ctx=32768, par=2, split_mode="layer", tensor_split="3,1",
@@ -824,7 +810,7 @@ UNGROUPED_GGUF = [
     #   * 37 / "8,1", 37 / "7,1": KV cache allocation fails; 36 / "8,1", 35 / "9,1": CUDA0 OOM;
     #     36, 35, 34 / "4,1" and 35 / "3,1": CUDA1 OOM.
     # Decode is bound by RAM bandwidth for the ~37 layers whose experts stay in RAM.
-    dict(tok="glm-5.3-flash", bigmoe=True, image=LLAMACPP_GLM5, cards=[CARD0, CARD2],
+    dict(tok="glm-5.3-flash", image=LLAMACPP_GLM5, cards=[CARD0, CARD2],
          ttl=TTL_BIGMOE, storage="fast", repo="unsloth/GLM-5.3-Flash-GGUF",
          hf_file="UD-IQ4_XS/GLM-5.3-Flash-UD-IQ4_XS-00001-of-00005.gguf",
          ctx=32768, par=2, split_mode="layer", tensor_split="5,1",
@@ -1174,26 +1160,10 @@ def comfyui_entry(model_id, gpus, manager):
     )
 
 
-def check_bigmoe_compose():
-    """The on-call poller skips its wakeup while any BIGMOE_MODELS model is resident. That list
-    lives in docker-compose.yml, so a bigmoe entry added here without it would be evicted
-    mid-generation the first time the cards read as idle. Refuse to generate on drift."""
-    ids = {spec["tok"] for spec in UNGROUPED_GGUF if spec.get("bigmoe")}
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker-compose.yml")
-    m = re.search(r"^\s*-\s*BIGMOE_MODELS=(.*)$", open(path, encoding="utf-8").read(), re.M)
-    declared = {x.strip() for x in (m.group(1) if m else "").split(",") if x.strip()}
-    if declared != ids:
-        sys.exit(f"BIGMOE_MODELS in docker-compose.yml is {sorted(declared)}, "
-                 f"but bigmoe entries are {sorted(ids)}; update the compose file")
-
-
-
-
 def main():
     # The generated YAML has non-ASCII comments; on Windows the default stdout would mangle
     # them and write CRLF line endings.
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-    check_bigmoe_compose()
     # Legacy callsigns retired 2026-09-20: pairNN.*, x2extract.* and bare POOL
     # names are gone. Three days of llama-swap logs showed every consumer
     # already requesting c0./c2. ids directly, which was the stated condition
@@ -1250,8 +1220,7 @@ def main():
         card_ids[label] = []
         for spec in POOL:
             model_id = f"{label}.{spec['tok']}"
-            ttl = spec.get("card_ttl", {}).get(label, TTL)
-            out.append(member_entry(spec, model_id, uuid, ttl=ttl))
+            out.append(member_entry(spec, model_id, uuid))
             card_ids[label].append(model_id)
 
     out.append("  # ===== Solo big models (TP=2, own both 3090s — in no matrix set) =====")
