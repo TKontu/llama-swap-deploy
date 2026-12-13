@@ -68,7 +68,7 @@ Disk speed decides **cold-load time**, since the weights are memory-mapped. Once
 loaded, decode reads RAM, not disk — unless the model is larger than RAM, in which case it
 pages from disk on every token and slows to a crawl.
 
-Currently on `/fast`: `deepseek-v4-flash`, `gpt-oss-120b`, `qwen3.8-flash-next`, `qwen4-35b-a3b` and
+Currently on `/fast`: `deepseek-v4-flash`, `gpt-oss-120b`, `qwen3.8-flash-next`, `qwen4-35b-a3b`, `inkling-2-mini` and
 `granite-4.1-30b`. The other large candidates (SPEC-bigmoe §11) should go there too. Don't symlink from `/models` into `/fast`: containers only see paths
 that are mounted into them.
 - Portainer installed and pointed at this host's Docker.
@@ -1142,4 +1142,32 @@ is only the n-gram table). Apache-2.0. Image `llamacpp-qwen4b` (`b12969`, first 
   ```bash
   IMG=ghcr.io/tkontu/llamacpp-qwen4b:latest
   docker run --rm --entrypoint hf -v /models/hf-cache:/root/.cache/huggingface -v /fast/gguf:/fast-gguf -e HF_XET_CACHE=/fast-gguf/.xet-cache $IMG download unsloth/Qwen4-35B-A3B-GGUF --include "Q8_0/*" --local-dir /fast-gguf/unsloth_Qwen4-35B-A3B-GGUF
+  ```
+
+## Inkling 2 Mini (llama.cpp, one 3090, weights on /fast)
+
+Added 2026-12-13 as a planning candidate, on trial against `qwen3.8-27b`.
+`unsloth/Inkling-2-Mini-GGUF` @ `8078d149`, `UD-Q4_K_XL`. Apache-2.0. Image `llamacpp-qwen4b`
+(`b12969`, shared with Qwen4-35B-A3B).
+
+| Model ID | GPUs | VRAM (est.) | Context | Thinking default |
+|---|---|---|---|---|
+| `c0.`/`c2.inkling-2-mini` | one 3090 | ~19 GiB + compute buffers | 1 × 65536 | `reasoning_effort=medium` |
+
+- **Text and images.** The image projector is loaded.
+- **Always set `max_tokens`.** The model can think without end
+  ([llama.cpp #32836](https://github.com/ggml-org/llama.cpp/issues/32836)).
+- **Thinking per request:** `"chat_template_kwargs": {"reasoning_effort": "none"}`. Valid values:
+  `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Any other name is an error.
+- **Use `tool_choice: "auto"`.** `"required"` can loop until `max_tokens`, and `"none"` can return
+  empty content ([#33667](https://github.com/ggml-org/llama.cpp/issues/33667)).
+- **No speculative decoding.** The DSpark drafter has an open load bug
+  ([#33091](https://github.com/ggml-org/llama.cpp/issues/33091)).
+- **Not measured yet.** Record the first load's VRAM and tok/s in `gen_config.py`.
+- **Pre-download** on the host before the first request (about 18.3 GB, no GPU needed). It runs
+  detached, so it survives a dropped SSH session:
+
+  ```bash
+  docker run -d --name dl-inkling --entrypoint hf -v /models/hf-cache:/root/.cache/huggingface -v /fast/gguf:/fast-gguf -e HF_XET_CACHE=/fast-gguf/.xet-cache ghcr.io/tkontu/llamacpp-qwen4b:latest download unsloth/Inkling-2-Mini-GGUF Inkling-2-Mini-UD-Q4_K_XL.gguf mmproj-F16.gguf --revision 8078d149286eec7193795413b9e0643da6d11fa1 --local-dir /fast-gguf/unsloth_Inkling-2-Mini-GGUF
+  docker logs -f dl-inkling
   ```
