@@ -12,7 +12,6 @@ on:
     paths:
       - "Dockerfile"
       - "config.yaml"
-      - "scripts/oncall-wakeup.sh"
       - "scripts/deploy-gate.py"
       - ".github/workflows/build-and-push.yml"
   workflow_dispatch:

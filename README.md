@@ -29,8 +29,7 @@ static GPU layout** — which is more reliable than dynamic VRAM packing for thi
 | `.github/workflows/comfyui-image.yml` | CI: builds the ComfyUI image, runs a custom-node import test, pushes → `ghcr.io/<owner>/comfyui` |
 | `docker/gguf-serve.sh` | Shared GGUF entrypoint for **every** llama.cpp image (download-then-serve; split shards / vision / drafter / multi-GPU / MoE CPU offload via `GGUF_*` env vars) |
 | `SPEC-bigmoe.md` | Design spec for whole-box / RAM-offload MoE models (DeepSeek-V4-Flash implemented; §11 = planned candidates) |
-| `scripts/oncall-wakeup.sh` | On-call standby poller — keeps one model warm when the box is idle (see below) |
-| `docker-compose.yml` | Portainer stack definition (pulls the pre-built images): llama-swap, edge, deploy-gate, oncall-wakeup |
+| `docker-compose.yml` | Portainer stack definition (pulls the pre-built images): llama-swap, edge, deploy-gate |
 | `Dockerfile.edge` + `docker/edge/Caddyfile` | The edge on `:9292`: ComfyUI loopback-only, 503 for new work during a deploy drain (built by `edge-image` → GHCR) |
 | `scripts/deploy-gate.py` | Deploy gate: redeploys via the Portainer webhook only once nothing is in flight |
 | `docker/comfyui_hold/` | ComfyUI custom node that keeps a render visible to llama-swap (the "hold") |
@@ -265,7 +264,6 @@ One shared key, set as the stack variable `LLAMASWAP_API_KEY`. It reaches:
 | ComfyUI + the hold | `gen_config.py` emits a bare **`-e LLAMASWAP_API_KEY`** (no value), so docker inherits it from llama-swap's environment and the key never appears in `GET /running` — the mistake PR #20 fixed for the HF token |
 | `edge` | injects it on ComfyUI requests from loopback (above) |
 | `deploy-gate` | `/api/events`, `/running`, hold status |
-| `oncall-wakeup` | `/metrics`, `/running`, `/v1/chat/completions` |
 | Healthchecks | nothing needed, `/health` is exempt |
 
 Every component reads it as optional: **empty means send no header**, so the stack behaves
@@ -428,7 +426,7 @@ What that gives you:
 Every `POOL` model must therefore fit **one** 3090 on its own.
 
 > ⚠️ Don't reach for pinning (`persistent`-style) behaviour to keep a model loaded — it would
-> starve its card. The on-call standby uses `ttl: 0` plus the poller instead (see below).
+> starve its card. Nothing is preloaded: every model loads on its first request.
 
 ### Legacy callsigns (transitional)
 
@@ -492,18 +490,13 @@ Weights, not context, are the constraint — which is why two entries exist:
 
 | Model ID | GPUs | Quant | Context | Notes |
 |---|---|---|---|---|
-| `c0.muse-glimmer`, `c2.muse-glimmer` | one 3090 | `17gb` + vision + drafter | 131072, 1 slot | `c0.` is the **on-call** model |
+| `c0.muse-glimmer`, `c2.muse-glimmer` | one 3090 | `17gb` + vision + drafter | 131072, 1 slot | loads on request, 5 h TTL |
 | `Muse-Glimmer-30B-split` | both 3090s | `dynamic` + vision + drafter | 131072, 1 slot | best quality; owns both cards |
 
 Both run `-np 1` — the full native context in a single slot, with unquantized f16 KV.
 
 `muse-glimmer` is in `POOL`, so it can be co-loaded with anything on the other card —
 including the strong-vs-strong comparisons against `gemma-26b`, `ternary` and `qwen3.8-27b`.
-
-Being pooled does **not** compromise the on-call contract. Its spec carries
-`card_ttl={"c0": 0}`: `c0.muse-glimmer` never idle-unloads (and is the exact ID
-`oncall-wakeup.sh` requests), while `c2.muse-glimmer` ages out on the normal 5 h TTL. Nothing
-pins it, so any other card-0 request evicts it.
 
 `Muse-Glimmer-30B-split` stays in `UNGROUPED_GGUF` — it owns both cards, so it is in no matrix
 set and runs alone.
@@ -666,7 +659,7 @@ for ≥8 and ≥100.
 
 It uses `unsloth/DeepSeek-V4-Flash-0731-GGUF` (the 0731 checkpoint) and `ttl: 8 h`. Like the
 other whole-box entries it is in no matrix set, so it runs alone and **any** card request evicts
-it. Only the on-call poller is told to leave it alone.
+it.
 
 **No speculative drafter.** The repo ships a DSpark drafter, but it measured *slower* than
 using its 10.1 GiB of VRAM for expert layers: 11.35 vs 12.5 tok/s, at 43–51% acceptance.
@@ -734,10 +727,6 @@ Thinking is left at the template default ("Think High"); per request,
 `{"reasoning_effort": "max"}` raises it. As with Qwen3.8, budget `max_tokens` for the trace
 in `reasoning_content`.
 
-> ⚠️ Adding a RAM-offload model means adding its ID to `BIGMOE_MODELS` on the `oncall-wakeup`
-> service. Mark the entry `bigmoe=True` and `gen_config.py` refuses to generate until the
-> compose file matches.
-
 ## Comparison arms: gpt-oss-120b, Qwen3.8-Flash-Next, granite-4.1-30b
 
 Added 2026-10-07 for a model comparison run by a consumer (Iknos `SVC-274`): a sparse MoE with
@@ -761,7 +750,6 @@ so a request's own `chat_template_kwargs` still wins.
   cache is new; record the KV buffer sizes from the startup log before raising it.
 - **Licences.** gpt-oss-120b and granite-4.1-30b are Apache-2.0; Qwen3.8-Flash-Next is
   `qwen-community-1.0`.
-- Both whole-box models are `bigmoe=True`, so the on-call poller never evicts them.
 
 Pre-download the weights before the first request: a first load that has to fetch 100+ GiB
 blows `healthCheckTimeout`. Same pattern as DeepSeek, one repo per command:
@@ -1048,34 +1036,6 @@ These are server defaults; a request's own `temperature`/`top_p`/`top_k` still w
 declared via `sampling_args()` in `gen_config.py` and forwarded to `llama-server` through
 `gguf-serve.sh`'s `"$@"`. Unlike the chat-template kwargs there is no `LLAMA_ARG_*` env alias
 for sampling, so these have to be CLI flags.
-
-## On-call standby model
-
-`c0.muse-glimmer` is kept resident whenever the box has stopped working, **without** ever
-blocking another model. Three parts:
-
-- `c0.muse-glimmer` carries **`ttl: 0`** (never idle-unload); `c2.muse-glimmer` keeps the
-  normal 5 h TTL. Both come from one `POOL` spec — `card_ttl={"c0": 0}` applies to the card-0
-  entry only, which is what lets the model be an ordinary pool member *and* the standby.
-- The matrix router evicts it **immediately** for any other card-0 model or any whole-box
-  model. Nothing has to unload it explicitly.
-- The `oncall-wakeup` compose service (`scripts/oncall-wakeup.sh`) polls `/metrics`; when
-  **both 3090s** sit below `IDLE_PCT` for `IDLE_SECONDS`, it sends a 1-token request, which
-  evicts whatever is on card 0 (or a whole-box model) and loads `c0.muse-glimmer`. A model
-  on card 2 stays loaded. It matches GPUs by **UUID**, not index, so a reboot reordering the
-  cards can't make it watch an A2000.
-- **Except** when a `BIGMOE_MODELS` model is resident (see DeepSeek-V4-Flash below): the
-  poller checks `/running` first and skips the wakeup, and it also skips if `/running` can't
-  be read. A RAM-offload MoE reads as idle on the GPUs while it is generating.
-
-> ⚠️ Nothing pins it on purpose. A model that other requests could never evict would starve
-> card 0 (llama-swap's `persistent` groups had exactly that trap).
-
-Tunable via the service's env vars (`ONCALL_MODEL`, `IDLE_SECONDS`, `IDLE_PCT`,
-`POLL_SECONDS`); set `IDLE_SECONDS` low to test, then put it back. `ONCALL_MODEL` must be a
-**real model ID**, not an alias: the poller checks `/running`, which reports real IDs. **Consequence to accept:**
-with the poller running, an idle model gets replaced after ~1 h rather than surviving its
-full 5 h TTL. The TTLs still govern unloading; the poller governs replacement.
 
 ## Operational notes
 

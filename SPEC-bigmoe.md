@@ -134,6 +134,9 @@ casually evicted.
 
 ## 6. Eviction and the on-call poller — **required change**
 
+> **Superseded 2026-12-13.** The on-call poller, `BIGMOE_MODELS` and the `bigmoe=True` flag were
+> removed. Nothing evicts a model on idleness any more. References to them below are historical.
+
 This is the part that breaks if it ships as-is.
 
 `scripts/oncall-wakeup.sh` polls `/metrics`, and when **both 3090s** sit below `IDLE_PCT`
@@ -341,8 +344,6 @@ gpt-oss-120b (§11.2) starts the same way: `n_cpu_moe=36`, `ts 1,1`, 4 × 32768 
 
 - All are `UNGROUPED_GGUF` entries through `gguf-serve.sh`; no new env vars are needed. The
   RAM-offload ones use `n_cpu_moe`, `threads`, `batch`/`ubatch` as in §5.
-- Every `bigmoe=True` entry must be added to `BIGMOE_MODELS` in `docker-compose.yml`, or
-  `gen_config.py` refuses to generate.
 - Pre-download the weights (`hf download … --local-dir /models/hf-cache/gguf/<org>_<repo>`),
   as for DeepSeek. P5 disk now has to cover every model kept on disk at once.
 - Per model, record in TODO.md: VRAM per card, container RSS, decode tok/s, 8k prefill tok/s,

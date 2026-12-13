@@ -91,8 +91,7 @@ Portainer stack (all network_mode: host)
 │     ├── spawns (docker run) ──▶ vLLM / llama.cpp / ComfyUI containers (on demand)
 │     │                              • --gpus '"device=<uuid>"', -p 127.0.0.1:<PORT>:…
 │     └── runs (child process) ──▶ llama-server               (bundled binaries, unused here)
-├── container: deploy-gate   (same image) → new GHCR digest → drain → Portainer webhook
-└── container: oncall-wakeup (same image) → keeps the on-call model warm, via the edge
+└── container: deploy-gate   (same image) → new GHCR digest → drain → Portainer webhook
 ```
 
 ### Image delivery (CI → GHCR → Portainer)
@@ -253,17 +252,15 @@ traversal, an admin route) would turn HTTP reach into host root; likewise the GH
 supply chain, or uncommenting the `config.yaml` bind-mount in `docker-compose.yml`, which
 would make the spawn commands host-editable.
 
-### Accepted risk: `:9292` is unauthenticated
+### Access control
 
-Deliberate. Single-tenant box on a trusted LAN, and llama-swap's API key would need an
-`Authorization` header added to the three `curl` calls in `scripts/oncall-wakeup.sh`
-(lines 51, 92, 115) and to every client. **Network reachability is the compensating
-control**, so it has to be an actual firewall rule rather than a convention.
+llama-swap's `apiKeys` cover everything but `/health` (README → "API keys"). The key is global, so it
+also grants the kill switches. **Network reachability is the second control**, so it has to be an
+actual firewall rule rather than a convention.
 
 ### Hardening, ranked by value-per-effort
 
-1. **Firewall `:9292` to the consuming host's IP.** The compensating control for
-   accepting no auth; the one item that should not be skipped.
+1. **Firewall `:9292` to the consuming hosts' IPs.** The one item that should not be skipped.
 2. **Expose only `/v1/*`** at the edge (the reverse proxy now exists: `docker/edge/Caddyfile`)
    -- block `/running`, `/ui`, `/logs`, `/api/*`, `/metrics`. An OpenAI-compatible client needs only `/v1/models` and
    `/v1/chat/completions`. Removes the information-disclosure surface, including the
@@ -289,7 +286,5 @@ auth now comes from `/models/hf-cache/token`, inside the volume every model alre
 mounts. See README → *HuggingFace auth*. `/running` was the only leaking route — `/logs`,
 `/v1/models`, `/health`, `/api/events` and `/ui` were checked and are clean.
 
-Note this closed the *disclosure*, not the exposure: `:9292` is still unauthenticated on
-the LAN, and the socket mount still makes it root-equivalent. Enabling llama-swap's API
-key remains worthwhile — it needs an `Authorization` header added to the three `curl`
-calls in `scripts/oncall-wakeup.sh` (lines 51, 92, 115) and to any client config.
+API keys have been required since (README → "API keys"); the socket mount still makes the llama-swap
+container root-equivalent.

@@ -158,8 +158,6 @@ in `tests/sim/`):
   reads as a wrong password. Documented in README → "Edge".
 - [ ] Still to confirm in a real browser: the graph editor loads and a render shows a moving
   progress bar (the websocket). The sim uses a stub frontend.
-- [ ] Confirm `deploy-gate` and `oncall-wakeup` still work now that keys are on — the gate has
-  deployed successfully since, but `oncall-wakeup` has not been observed waking a model yet.
 - [ ] **Gap:** `deploy-gate` watches only the llama-swap image, so an **edge-only** change never
   auto-deploys (hit on 2026-09-30: PR #36 built a new edge image, `build-and-push` did not run,
   and the stack had to be pulled and updated by hand). Consider watching both images.
@@ -270,7 +268,6 @@ Three entries for a consumer's model comparison (Iknos `SVC-274`); README → "C
   coherence probe with the thinking default (no reasoning trace from flash-next; a short one
   from gpt-oss at `low`).
 - [ ] `granite-4.1-30b`: confirm 2 × 16384 at q8_0 KV fits one card.
-- [ ] Poller: with each bigmoe model resident and idle GPUs, confirm no wakeup fires.
 
 ## MinerU on request (2026-12-13)
 
@@ -369,8 +366,6 @@ Needs CI / the host:
 - [ ] SPEC §8 baselines on a cold box: decode (>=8 tok/s), decode with DSpark (>=1.4x, else drop
   the drafter and reclaim 10 GiB), 8k prefill (>=100 tok/s), peak VRAM/RSS, warm/cold load,
   and evict -> `c0.muse-glimmer` ready (<=60 s).
-- [ ] On-call: with `deepseek-v4-flash` resident and idle GPUs, confirm the poller logs
-  "is resident (BIGMOE_MODELS) — not evicting it" and fires no request.
 - [ ] Probe tool calling (DSML) and thinking control (`enable_thinking:false`,
   `reasoning_effort:max`).
 - [ ] Only if P2 slips: add a `UD-Q3_K_M` entry (119.3 GiB) as a capacity fallback.
@@ -402,8 +397,6 @@ Needs the host:
 - [ ] Same model on both cards: `c0.qwen3.5-4b` + `c2.qwen3.5-4b` — replaces `x2extract`.
 - [ ] Whole-box: with both cards loaded, request `Qwen3.8-27B-split`; confirm both `docker stop`
   before it starts (no OOM from a straggler), then request a `c0.` model and confirm it evicts.
-- [ ] On-call: `IDLE_SECONDS=120`, confirm the wakeup loads `c0.muse-glimmer`, a card-2 model
-  stays loaded, and the next poll logs "already resident" (proves the real-ID grep matches).
 - [ ] **Consumers**: move from `pairNN.<model>` / `x2extract.*` / bare names to `c0.`/`c2.` IDs.
   Anything that split callsigns on the first `.` to get a pair id now gets a card label.
   Then delete `LEGACY_PAIRS`, `LEGACY_X2EXTRACT` and `includeAliasesInList` from `gen_config.py`.
@@ -424,9 +417,6 @@ Needs the host:
   `Reasoning strength: low.` Note the template **suppresses** its own injection when the system
   prompt already contains "reasoning strength" (and rewrites "reasoning effort" to match), so
   test with and without a system prompt that mentions it.
-- [ ] Decide whether `low` is right for the **on-call** entry specifically. It is the standby
-  model, so faster wake-up responses are probably what's wanted, but this is a behaviour change
-  to whatever consumes that path.
 
 ## Pool retirement + role-based pairing (2026-08-14)
 
@@ -459,13 +449,6 @@ head-to-head. **67 -> 83 models, 27 -> 35 groups** (8 new pairs, appended as pai
 - [ ] **The three strong-vs-strong pairs are the point of this** — `pair28` (gemma-26b),
   `pair32` (ternary), `pair35` (qwen3.8-27b). Run those first; the five anchor+fast pairs are
   ordinary co-load.
-- [ ] **Verify the on-call path still works after the change.** The standalone `muse-glimmer`
-  must still show `ttl: 0` and must still be the name `scripts/oncall-wakeup.sh` requests
-  (`ONCALL_MODEL` defaults to it). Config-side both hold, but confirm a real wakeup fires and
-  `/running` shows it.
-- [ ] Confirm a `pairNN.muse-glimmer` member does NOT inherit `ttl: 0` — it should be 18000.
-  A pooled member that never unloads would pin a card and quietly break the exclusive-swap
-  assumption the whole on-call design rests on. (Generated config is correct; verify live.)
 - [ ] VRAM on the strong-vs-strong pairs: muse-glimmer measured **20.82 GiB of ~23.3** on one
   card, and `gemma-26b` ~21.9, `qwen3.8-27b` ~21.6 on the other. Each owns its own 3090 so
   they should not interact, but these are the two fullest cards in the config running at once —
@@ -593,14 +576,6 @@ entries byte-identical and the two Muse-Glimmer entries purely additive. The res
 - [ ] `Muse-Glimmer-30B-split`: confirm `-sm layer` spreads across both 3090s, and measure
   decode speed — expect ~single-card, since layer-split is pipeline, not tensor, parallel.
   If it's *slower* than the single-card entry, the split entry isn't earning its disk.
-- [ ] On-call: set `IDLE_SECONDS=120` on the `oncall-wakeup` service, confirm exactly one
-  wakeup fires and `/running` then shows `muse-glimmer`. Restore `3600`.
-- [ ] On-call **yield test**: with `muse-glimmer` resident, request `gemma-26b` and confirm
-  a clean swap. This is what `persistent: true` would have broken.
-- [ ] On-call **no-interrupt test**: start a long generation on another model, confirm the
-  poller doesn't fire mid-stream (GPU util stays above `IDLE_PCT`, resetting the counter).
-- [ ] Decide whether the ~1 h replacement delay is right in practice — it now supersedes
-  the 5 h TTL for *replacement* (TTLs still govern unloading).
 
 ## Post-deploy verification (Qwen3.8-27B — added 2026-08-14)
 

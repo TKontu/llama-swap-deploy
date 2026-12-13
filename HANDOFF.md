@@ -10,7 +10,6 @@ LAN ─► edge (Caddy, :9292) ─► llama-swap 127.0.0.1:9293 (v256, pinned) �
          │ 403 for /upstream/*comfyui*, /comfyui from non-loopback
          │ 503 + Retry-After for new work while a deploy drains
 host ─► deploy-gate (watches GHCR, drains, calls Portainer webhook: webhook NOT SET yet)
-        oncall-wakeup (via the edge)
 ```
 
 | Container | Image | Role |
@@ -18,20 +17,21 @@ host ─► deploy-gate (watches GHCR, drains, calls Portainer webhook: webhook 
 | `llama-swap` | `ghcr.io/tkontu/llama-swap-deploy:latest` | Scheduler for all GPUs; config baked in (`gen_config.py` → `config.yaml`) |
 | `llama-swap-edge` | `ghcr.io/tkontu/llama-swap-edge:latest` | LAN entry point on `:9292` (`docker/edge/Caddyfile`) |
 | `deploy-gate` | same as llama-swap | Push-to-deploy that waits for idle (`scripts/deploy-gate.py`) |
-| `oncall-wakeup` | same as llama-swap | Keeps `c0.muse-glimmer` warm when the box is idle |
 
 GPU layout:
 
 | GPU | Card | Used by |
 |---|---|---|
 | 0 | 3090 `c2` | LLMs; `c2.comfyui` only for models over 12 GB |
-| 1 | 3090 `c0` | LLMs (on-call `c0.muse-glimmer`) |
+| 1 | 3090 `c0` | LLMs |
 | 2 | A2000 `a2` | `a2.mineru`, loaded on request |
 | 3 | A2000 | TEI + Infinity (outside llama-swap) |
 | 4 | A2000 `a4` | `a4.comfyui` (the default ComfyUI instance) |
 
 ## Policies (decided; don't change without the owner)
 
+- **No model is preloaded** (2026-12-13): the on-call standby for `c0.muse-glimmer` is gone. Every
+  model loads on its first request and unloads on its TTL.
 - **c2 belongs to the LLMs.** ComfyUI runs on the A2000 when the model fits 12 GB, on c2 only
   when it needs more. Both 3090s later, if a model needs them.
 - **ComfyUI is always cold-loaded** and unloads 5 min after its last job (`ttl: 300`).
