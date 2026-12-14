@@ -1,0 +1,116 @@
+# Spec: booked GPU work, placed by llama-swap
+
+Status: **proposal, 2026-12-14**. Nothing here is built unless the text says so.
+
+## Goal
+
+A project asks for a model or a service, never for a GPU. `gq` decides **when** the work may run,
+llama-swap decides **where**, and nothing runs or stays loaded without a booking.
+
+| Part | Decides | Does not |
+|---|---|---|
+| Project | what it needs, and for about how long | choose a card |
+| `gq` | order, start time, who holds a booking | load, unload or proxy anything |
+| llama-swap (fork) | the card; loading and unloading | queue work |
+
+## Flow
+
+1. **Book.** `llm=<model>`, `mineru`, or GPU jobs ("6 jobs, max 6 GB each, A2000"), with an estimate.
+2. **Wait.** `gq` orders the bookings. The project keeps its own requests until its slot opens.
+3. **Signal.** `gq run` starts the command, `gq lease --wait` returns, or (new) a callback URL is called.
+4. **Use.** The project sends the plain model name with its pass. llama-swap places the model.
+5. **Finish.** The project releases the booking. llama-swap unloads the model at once, unless
+   another granted booking uses it.
+
+## Rule 1: no booking, no compute
+
+- When a slot opens, `gq` issues a **pass**: a random secret, valid only for that booking. The project
+  sends it as its API key, so any OpenAI client works without code changes.
+- llama-swap accepts a model request only with a pass that covers that model. Otherwise it answers
+  403 with a text that says how to book.
+- The pass must not be the booking id: `gq`'s `/state` shows ids to anyone on the network.
+- The shared key keeps working only for administration: status, metrics, the UI and deploys.
+- Pinned `c0.`/`c2.` names need a pass too. They are removed once no project uses them.
+- MinerU's port (`:8008`) has no key today, because the edge adds one. It must ask for the pass.
+- **Standing bookings** cover interactive tools that can't book each time (a chat UI, an agent). They
+  are listed by name in `gq`, have low priority, and lose their card when a booking needs it.
+
+**Limit:** this covers work that goes through llama-swap. A CUDA program started directly on a machine
+can't be blocked this way. For those, `gq` compares the GPU processes with the bookings and reports
+any without one. Stopping them automatically is a separate decision.
+
+## Rule 2: idle models are unloaded
+
+Today an idle model stays loaded for 5 hours on one card, and 8 to 10 hours on both cards.
+
+| Situation | Unload |
+|---|---|
+| Last booking for the model released or expired | at once, after running requests finish |
+| Booked, but no requests for 10 min (proposed) | unload and end the booking; the project is told |
+| Standing booking, no requests for 5 min (proposed) | unload, keep the booking |
+
+- "No requests" never counts a running request, however long it takes.
+- The 10 minutes start when the model is ready: gemma-26b took 428 s to load on 2026-12-14.
+- If the next booking in the queue wants the same model, it stays loaded.
+- Models that take minutes to load may get a longer limit, set per model.
+
+## Rule 3: projects release when they are done
+
+- `gq run` releases when its command ends, also after a crash. It is the required way for batch jobs.
+- Services book per batch and release at the end of it. No heartbeat for 5 minutes ends the booking.
+- A slot that is not used within 5 minutes after the signal goes to the next in the queue.
+- Passing the estimate is reported, not cut off. A hard maximum per booking needs an owner decision.
+- Releasing **is** unloading, so projects need no unload call and can't unload each other's models.
+
+## Placement (the fork)
+
+For a plain name, in this order:
+
+1. the card where the model is loaded or loading
+2. an allowed, empty card
+3. an allowed card whose model has no booking, longest idle first
+4. otherwise 503 with `Retry-After`
+
+- Cards held by direct GPU jobs are skipped. `gq` names the card only for those jobs.
+- For models, `gq` books "one 3090". It reads back from llama-swap which card was used.
+- Allowed cards are set per model in `gen_config.py`. GPU 3 is never allowed for MinerU while it is
+  paused; TEI and Infinity stay there.
+- Choosing a card and reserving it is one step, so two simultaneous requests can't get the same card.
+- Models that need both 3090s are booked as both cards.
+
+**Why a fork.** Tested on v256: the `warm` and `spillover` selectors start cold on the first target,
+whatever is free. A matrix of "any two models" with a start script that picks the free card does place
+models, but with both cards full it evicts in a fixed order, not by idle time or booking. The patch
+is a new selector strategy and a pass check. Everything else stays upstream, and the strategy is
+worth offering to the upstream project.
+
+## If `gq` is down
+
+llama-swap keeps the last known bookings for 10 minutes. After that, passes it already knows stay
+valid, no model is evicted for another, and unknown passes get 503. Administration still works.
+
+## Order of work
+
+| # | Where | Change |
+|---|---|---|
+| 1 | `gq` | passes, a bookings endpoint for llama-swap, expiry of unused slots, "any A2000 with N GB" |
+| 2 | fork | placement, pass check in **report-only** mode, unload on release |
+| 3 | this repo | build the fork, allowed cards, MinerU on any allowed A2000, simulation cases |
+| 4 | projects | `gq run` and plain names; the report shows who still has no booking |
+| 5 | all | switch the pass check to **enforce**, then remove `c0.`/`c2.` and change the shared key |
+
+Step 5 comes last on purpose: enforcing earlier stops every project that has not moved.
+PR #56 (selectors that only follow a loaded model) is replaced by this.
+
+## Open decisions
+
+1. The limits: 10 min idle when booked, 5 min to start, 5 min for standing bookings.
+2. Which tools get a standing booking.
+3. Direct GPU programs without a booking: report only, or stop them?
+4. A hard maximum length for one booking?
+
+## To check before building
+
+- The llama-swap container can reach the `gq` broker.
+- Every client can set its API key per job, including MinerU's clients.
+- ComfyUI renders count as running work when a booking ends (the hold must delay the unload).
