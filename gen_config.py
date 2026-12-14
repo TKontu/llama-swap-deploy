@@ -17,8 +17,9 @@ paired with every whole-box model too, so the A2000 is never cleared by a model 
 a card with. `c2.comfyui`, for models over 12 GB, joins card c2's alternatives and swaps with
 the c2 LLM like any POOL member. Both cold-load and unload when idle.
 
-Models are addressed only by their card ids: `c0.<model>` / `c2.<model>`, or the
-whole-box model id. The old pairNN / x2extract / bare-name aliases are retired.
+Models are addressed by plain name (`<model>`: llama-swap chooses the card, see booking_block), by
+card id (`c0.<model>` / `c2.<model>`), or by the whole-box model id. The old pairNN / x2extract
+aliases are retired.
 Regenerate:  python3 gen_config.py > config.yaml
 """
 import json
@@ -31,6 +32,7 @@ CARD2 = "GPU-094f1ca3-2155-7b04-b5aa-4abae3b5ffeb"   # 3090 "c2"
 # (label, uuid). The label prefixes the model ID; card order here is also the order of the
 # `&` terms in the matrix set.
 CARDS = [("c0", CARD0), ("c2", CARD2)]
+CARD_INDEX = [1, 0]   # their nvidia-smi indices, as gq numbers them
 # The one spare RTX A2000 (12 GB), released for ComfyUI on 2026-09-27; labelled after its
 # nvidia-smi index at the time, like c0/c2.
 A2000_4 = "GPU-037627b2-a49d-77c6-4b97-dc914ce581e9"   # A2000 "a4"
@@ -1242,6 +1244,34 @@ def mineru_entry():
     )
 
 
+def booking_block(card_ids, wholebox_ids):
+    """Plain model names and gq's bookings. Needs our patched llama-swap (docker/llama-swap/README.md).
+
+    `devices` says which models use which card. A model must be listed on EVERY card it uses, or the
+    placement would treat that card as free. `shared` (GB) marks a model that may run next to small
+    direct jobs on its card; MinerU's 6 GB is an estimate (1.3 GB measured after a one-page PDF).
+    """
+    cards = [(uuid, index, card_ids[label] + wholebox_ids)
+             for (label, uuid), index in zip(CARDS, CARD_INDEX)]
+    out = ["", "selectors:"]
+    for name, targets in [(s["tok"], [f"{label}.{s['tok']}" for label, _ in CARDS]) for s in POOL] + [
+            ("mineru", [MINERU_ID])]:
+        out += [f'  "{name}":', "    strategy: place", "    targets:"]
+        out += [f'      - "{t}"' for t in targets]
+    out += ["", "booking:", '  url: "${env.GQ_BOOKINGS_URL}"',
+            "  mode: report   # enforce = refuse requests without a booking (SPEC-gpu-booking.md)",
+            "  services:", '    mineru: "mineru"', '    comfyui: "c2.comfyui"',
+            '    "comfyui.a2000": "a4.comfyui"', "  devices:"]
+    for uuid, index, models in cards:
+        out += [f'    "{uuid}":', "      gb: 24", f"      index: {index}", "      models:"]
+        out += [f'        - "{m}"' for m in models]
+    for uuid, index, model, share in ((A2000_2, 2, MINERU_ID, 6), (A2000_4, 4, "a4.comfyui", None)):
+        out += [f'    "{uuid}":', "      gb: 12", f"      index: {index}", f'      models: ["{model}"]']
+        if share:
+            out.append(f'      shared: {{"{model}": {share}}}')
+    return out
+
+
 def main():
     # The generated YAML has non-ASCII comments; on Windows the default stdout would mangle
     # them and write CRLF line endings.
@@ -1259,7 +1289,8 @@ def main():
     out.append("# need both 3090s run alone on them. ComfyUI is a4.comfyui (the spare A2000,")
     out.append("# preferred) and c2.comfyui (swaps with the c2 LLM; models over 12 GB), reached")
     out.append("# via /upstream/<id>/ and unlisted from /v1/models.")
-    out.append("# Address models by card id: c0.<model> / c2.<model>, or the whole-box id.")
+    out.append("# Address models by plain name (llama-swap chooses the card, see `booking`), by card")
+    out.append("# id (c0.<model> / c2.<model>), or by the whole-box id.")
     out.append("# Regenerate: python3 gen_config.py > config.yaml")
     out.append("#")
     out.append("# HF AUTH: deliberately NOT passed as -e HF_TOKEN/-e HUGGING_FACE_HUB_TOKEN.")
@@ -1331,6 +1362,8 @@ def main():
     out.append(mineru_entry())
     # A slot of its own on a2, alongside everything else.
     own_slot_ids = a4_ids + [MINERU_ID]
+
+    out.extend(booking_block(card_ids, wholebox_ids))
 
     # `cards`: any card-0 model AND any card-2 model AND the A2000 models. Subsets are implied,
     # so any one card alone is allowed too.

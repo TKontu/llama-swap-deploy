@@ -12,6 +12,7 @@ on:
     paths:
       - "Dockerfile"
       - "config.yaml"
+      - "docker/llama-swap/**"
       - "scripts/deploy-gate.py"
       - ".github/workflows/build-and-push.yml"
   workflow_dispatch:

@@ -15,3 +15,4 @@ __pycache__/
 tests/sim/edge.log
 tests/sim/gate.log
 tests/sim/state/
+tests/sim/llama-swap-prod.log

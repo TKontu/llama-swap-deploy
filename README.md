@@ -19,7 +19,8 @@ static GPU layout** — which is more reliable than dynamic VRAM packing for thi
 | `README.md` | This file — quick start + operations |
 | `ARCHITECTURE.md` | Design, hardware constraints, why llama-swap, topology |
 | `TODO.md` | Migration checklist + open questions |
-| `Dockerfile` | Custom image = `llama-swap:unified-cuda` + `docker` CLI (needed to spawn vLLM containers) |
+| `Dockerfile` | Custom image = `llama-swap:unified-cuda` + `docker` CLI (needed to spawn vLLM containers) + our patched llama-swap |
+| `docker/llama-swap/` | The booking patch on llama-swap, and the script that builds it for the image and the tests |
 | `Dockerfile.bonsai` + `docker/bonsai-serve.sh` | PrismML llama.cpp fork image for Ternary-Bonsai-27B (built by CI → GHCR) |
 | `.github/workflows/build-and-push.yml` | CI: builds the Dockerfile and pushes the image to GHCR (Portainer can't build from a repo) |
 | `.github/workflows/bonsai-image.yml` | CI: builds the PrismML fork image → `ghcr.io/<owner>/bonsai-llama` |
@@ -428,27 +429,27 @@ Every `POOL` model must therefore fit **one** 3090 on its own.
 > ⚠️ Don't reach for pinning (`persistent`-style) behaviour to keep a model loaded — it would
 > starve its card. Nothing is preloaded: every model loads on its first request.
 
-### Legacy callsigns (transitional)
+### Plain model names (the client doesn't pick a GPU)
 
-The previous config enumerated co-load pairs as `pairNN.<model>` groups, plus a hand-written
-`x2extract` group and bare `<model>` standalone entries. Those names are still accepted, as
-**aliases** of the card entry they used to load on:
+Every `POOL` model also answers to its plain name, e.g. `qwen4-35b-a3b-iq4`. llama-swap then chooses
+the card on every request, in this order:
 
-| Old callsign | Resolves to |
-|---|---|
-| `pairNN.<first member>` | `c0.<model>` |
-| `pairNN.<second member>` | `c2.<model>` |
-| `x2extract.qwen3.5-4b-a` / `-b` | `c0.qwen3.5-4b` / `c2.qwen3.5-4b` |
-| `<model>` (bare) | `c0.<model>` |
+1. the card where the model is loaded or loading
+2. an empty card
+3. the card whose model has no booking and has been idle longest
+4. none: HTTP 503 with `Retry-After`
 
-The table is frozen in `LEGACY_PAIRS` at the old pair01–pair35 numbering, and
-`includeAliasesInList: true` keeps the names visible in `/v1/models`. One behaviour differs:
-requesting a `pairNN` member no longer evicts the other card. vLLM entries set
-`useModelName`, because llama-swap forwards the requested (alias) name and vLLM rejects any
-name but its `--served-model-name`.
+Cards held by direct GPU jobs or paused in `gq` are skipped. Reserve the model with `gq` first: a booked
+model is never unloaded for a plain-name request of someone else.
 
-Move consumers to `c0.`/`c2.` IDs, then delete `LEGACY_PAIRS`, `LEGACY_X2EXTRACT` and
-`includeAliasesInList`.
+- `c0.<model>` / `c2.<model>` still work, pin the card, and evict as before, also a booked model.
+- When the last booking of a model ends, llama-swap unloads it after its running requests finish.
+- Requests without a booking work, but are logged: `docker logs llama-swap 2>&1 | grep 'without a booking'`.
+- llama-swap reads the bookings from `GQ_BOOKINGS_URL` (stack variable). Without an answer there, plain
+  names use only empty cards and evict nothing.
+
+This needs our patch on llama-swap: [`docker/llama-swap/`](./docker/llama-swap/README.md). The old
+`pairNN.*` and `x2extract.*` names were removed on 2026-09-20.
 
 ---
 

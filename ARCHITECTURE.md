@@ -13,6 +13,10 @@ Serve a **small, fixed set of LLMs** on the `inference` server, with:
 
 ## Decision: llama-swap (stock), not the bespoke gateway, not a fork
 
+> **Changed 2026-12-14 (owner):** llama-swap now carries one patch, `docker/llama-swap/booking.patch`.
+> Stock llama-swap can't choose a free card or respect `gq`'s bookings. The rest stays upstream, and
+> without a `booking:` section the patched binary behaves like the stock one.
+
 We replace the custom `vlmm-gateway` with **stock llama-swap** + a thin custom image.
 
 ### Why
@@ -148,7 +152,8 @@ and groups cannot express that without enumerating every pair of models.
 
 History: this replaced ~35 generated `pairNN` groups (`swap: false, exclusive: true`), which
 could only co-load pre-enumerated pairs in a fixed card orientation and evicted both cards on
-every switch. The old callsigns remain as aliases for now (README → "Legacy callsigns").
+every switch. The old callsigns are gone. Plain `<model>` names are placed on a card by llama-swap
+(README → "Plain model names").
 
 ## GPU / VRAM placement strategy (manual, explicit)
 

@@ -11,6 +11,8 @@ Usage: python3 run.py <llama-swap binary> <caddy binary> [case ...]
 import http.client as httpclient
 import http.server as httpserver
 import base64
+import functools
+import hashlib
 import json
 import os
 import signal
@@ -23,7 +25,7 @@ import urllib.request
 
 SIM = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(SIM))
-EDGE_PORT, LS_PORT, MINERU_PORT, HOOK_PORT = 19292, 19293, 19294, 19400
+EDGE_PORT, LS_PORT, MINERU_PORT, HOOK_PORT, GQ_PORT = 19292, 19293, 19294, 19400, 19401
 BASE = f"http://127.0.0.1:{EDGE_PORT}"          # clients go through the edge
 DIRECT = f"http://127.0.0.1:{LS_PORT}"          # llama-swap itself
 EVENTS = os.path.join(SIM, "events.log")
@@ -706,6 +708,166 @@ def case_mineru_drain(sim):
     check(mineru("GET", "/health")[0] == 200, "health failed during a drain")
 
 
+class FakeGQ:
+    """gq's /bookings, with long-polling. Only the booking cases start it; in all others llama-swap
+    runs without gq, which must not change anything for c0./c2. ids."""
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.doc = {"version": 1, "bookings": [], "direct": [], "paused_gpus": [], "next_models": []}
+        outer = self
+
+        class Handler(httpserver.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                q = dict(p.split("=") for p in self.path.partition("?")[2].split("&") if p)
+                with outer.cond:
+                    if "after" in q:
+                        outer.cond.wait_for(lambda: str(outer.doc["version"]) != q["after"],
+                                            min(float(q["timeout"]), 5))
+                    body = json.dumps(outer.doc).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+        self.server = httpserver.ThreadingHTTPServer(("127.0.0.1", GQ_PORT), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def set(self, **fields):
+        with self.cond:
+            self.doc = {**self.doc, **fields, "version": self.doc["version"] + 1}
+            self.cond.notify_all()
+        time.sleep(0.6)       # llama-swap's long poll picks it up
+
+    def close(self):
+        with self.cond:
+            self.doc = {**self.doc, "version": -1}
+            self.cond.notify_all()
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def booking(bid, *models, key=None):
+    return {"id": bid, "project": "p", "models": list(models), "services": [],
+            "pass_sha256": hashlib.sha256(key.encode()).hexdigest() if key else None}
+
+
+def with_gq(case):
+    @functools.wraps(case)
+    def run(sim):
+        gq = FakeGQ()
+        try:
+            case(sim, gq)
+        finally:
+            gq.close()
+    return run
+
+
+def status(model, key=None):
+    return http("POST", "/v1/chat/completions", {"model": model, "messages": []},
+                {"Authorization": f"Bearer {key}"} if key else None)[0]
+
+
+@with_gq
+def case_place_uses_the_free_card(sim, gq):
+    """Two projects ask for different models by plain name: each gets its own card."""
+    threads = [sim.llm("llm", "one", 1), sim.llm("other", "two", 1)]
+    for t in threads:
+        t.join()
+    check([sim.results[t][2] for t in ("one", "two")] == [200, 200], "a request failed")
+    started = {e["model"] for e in sim.events() if e["event"] == "started"}
+    check(len(started) == 2 and len({m[:2] for m in started}) == 2, f"not on two cards: {started}")
+    check(not [e for e in sim.events() if e["event"] == "stopped"], "a model was evicted")
+    check(status("llm") == 200 and status("other") == 200, "the second round failed")
+    check(len([e for e in sim.events() if e["event"] == "started"]) == 2, "a model was loaded twice")
+
+
+@with_gq
+def case_place_never_evicts_a_booked_model(sim, gq):
+    sim.llm("c0.llm", "a", 0).join()
+    sim.llm("c2.llm", "b", 0).join()
+    gq.set(bookings=[booking("1", "llm")])
+    check(status("other") == 503, "expected 503 while both cards are booked")
+    gq.set(bookings=[booking("1", "c0.llm")])
+    sim.llm("other", "c", 0).join()
+    check(sim.at("c2.other", "begin", "c"), "the unbooked card was not used")
+    check(not sim.at("c0.llm", "stopped"), "the booked model was evicted")
+
+
+@with_gq
+def case_place_avoids_direct_jobs(sim, gq):
+    gq.set(direct=[{"gpu": 1, "uuid": "GPU-c0", "id": "d", "exclusive": True}])
+    sim.llm("other", "a", 0).join()
+    check(sim.at("c2.other", "begin", "a"), "did not avoid the card of the direct job")
+
+
+@with_gq
+def case_release_unloads_after_the_last_request(sim, gq):
+    gq.set(bookings=[booking("1", "llm")])
+    t = sim.llm("llm", "long", 4)
+    time.sleep(1.5)
+    gq.set(bookings=[])
+    t.join()
+    check(sim.results["long"][2] == 200, "the running request was cut off")
+    end = time.time() + 10
+    while not sim.at("c0.llm", "stopped"):
+        check(time.time() < end, "the model was not unloaded")
+        time.sleep(0.1)
+    check(sim.at("c0.llm", "stopped") >= sim.at("c0.llm", "end", "long"), "unloaded too early")
+
+
+@with_gq
+def case_pass_works_as_api_key(sim, gq):
+    gq.set(bookings=[booking("1", "llm", key="gqp_secret")])
+    check(status("llm", "gqp_secret") == 200, "the pass was refused")
+    check(status("other", "gqp_secret") == 403, "the pass worked for a model it does not cover")
+    check(status("llm", "gqp_wrong") == 403, "a wrong pass was accepted")
+    check(http("POST", "/api/models/unload", {}, {"Authorization": "Bearer gqp_secret"})[0] == 401,
+          "a pass worked for administration")
+    check(status("other", KEY) == 200, "report mode refused a request without a booking")
+
+
+def case_place_without_gq(sim):
+    """gq is not running: free cards are used, nothing is evicted, card ids work as before."""
+    sim.llm("llm", "a", 0).join()
+    sim.llm("other", "b", 0).join()
+    check([sim.results[t][2] for t in "ab"] == [200, 200], "a free card was not used")
+    sim.llm("c2.llm", "c", 0).join()
+    check(sim.at("c2.other", "stopped"), "a c2. request did not swap as before")
+    check(status("other") == 503, "a plain name evicted a model without knowing the bookings")
+
+
+def case_production_config_loads(sim):
+    """The real config.yaml is accepted by the patched llama-swap, and lists the plain names. The
+    simulation has its own config, so it would not notice an error in the generated one."""
+    port = LS_PORT + 100
+    with open(os.path.join(SIM, "llama-swap-prod.log"), "w") as log:
+        proc = subprocess.Popen(
+            [sim.binary, "--config", os.path.join(REPO, "config.yaml"), "--listen", f"127.0.0.1:{port}"],
+            env=dict(os.environ, LLAMASWAP_API_KEY=KEY, GQ_BOOKINGS_URL="http://127.0.0.1:1/bookings"),
+            start_new_session=True, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        for _ in range(100):
+            check(proc.poll() is None, "llama-swap refused config.yaml (see llama-swap-prod.log)")
+            try:
+                conn = httpclient.HTTPConnection("127.0.0.1", port, timeout=10)
+                conn.request("GET", "/v1/models", headers={"Authorization": f"Bearer {KEY}"})
+                ids = {m["id"] for m in json.loads(conn.getresponse().read())["data"]}
+                break
+            except OSError:
+                time.sleep(0.1)
+        check({"qwen3.8-27b", "c0.qwen3.8-27b", "c2.qwen3.8-27b"} <= ids, "names are missing")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(20)
+
+
 CASES = [case_render_outlives_ttl, case_no_gap_at_submit, case_gateway_sequence,
          case_results_kept_until_ack, case_ack_timeout, case_wholebox_waits, case_watchdog,
          case_llamaswap_unreachable, case_prompt_during_pending_swap,
@@ -716,13 +878,15 @@ CASES = [case_render_outlives_ttl, case_no_gap_at_submit, case_gateway_sequence,
          case_browser_basic_auth,
          case_mineru_health_does_not_load, case_mineru_sync_outlives_ttl,
          case_mineru_wholebox_coexists, case_mineru_async_polling, case_mineru_port_is_narrow,
-         case_mineru_drain]
+         case_mineru_drain, case_place_uses_the_free_card, case_place_never_evicts_a_booked_model,
+         case_place_avoids_direct_jobs, case_release_unloads_after_the_last_request,
+         case_pass_works_as_api_key, case_place_without_gq, case_production_config_loads]
 
 # Cases that need llama-swap started with apiKeys configured.
 KEY_CASES = {"case_api_key_lan", "case_api_key_browser_ui", "case_api_key_hold_still_opens",
              "case_browser_basic_auth", "case_mineru_health_does_not_load",
              "case_mineru_async_polling",
-             "case_mineru_port_is_narrow", "case_mineru_drain"}
+             "case_mineru_port_is_narrow", "case_mineru_drain", "case_pass_works_as_api_key"}
 
 
 def main():
