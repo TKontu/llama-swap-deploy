@@ -22,6 +22,16 @@ models:
     proxy: http://127.0.0.1:${PORT}
     ttl: 0
     concurrencyLimit: 64
+  "c0.other":
+    cmd: python3 fake_llm.py ${PORT} ${MODEL_ID}
+    proxy: http://127.0.0.1:${PORT}
+    ttl: 0
+    concurrencyLimit: 64
+  "c2.other":
+    cmd: python3 fake_llm.py ${PORT} ${MODEL_ID}
+    proxy: http://127.0.0.1:${PORT}
+    ttl: 0
+    concurrencyLimit: 64
   "wholebox":
     cmd: python3 fake_llm.py ${PORT} ${MODEL_ID}
     proxy: http://127.0.0.1:${PORT}
@@ -52,11 +62,24 @@ models:
     ttl: 3
     concurrencyLimit: 32
     unlisted: true
+# As in gen_config.py -> booking_block.
+selectors:
+  "llm": {strategy: place, targets: ["c0.llm", "c2.llm"]}
+  "other": {strategy: place, targets: ["c0.other", "c2.other"]}
+  "mineru": {strategy: place, targets: ["a2.mineru"]}
+booking:
+  url: http://127.0.0.1:19401/bookings
+  mode: report
+  services: {mineru: mineru}
+  devices:
+    "GPU-c0": {gb: 24, index: 1, models: ["c0.llm", "c0.other", "wholebox"]}
+    "GPU-c2": {gb: 24, index: 0, models: ["c2.llm", "c2.other", "c2.comfyui", "wholebox"]}
+    "GPU-a2": {gb: 12, index: 2, models: ["a2.mineru"], shared: {"a2.mineru": 6}}
 routing:
   router:
     use: matrix
     settings:
       matrix:
         sets:
-          cards: "(c0.llm) & (c2.llm | c2.comfyui) & a4.comfyui & a2.mineru"
+          cards: "(c0.llm | c0.other) & (c2.llm | c2.other | c2.comfyui) & a4.comfyui & a2.mineru"
           wholebox: "(wholebox) & a4.comfyui & a2.mineru"

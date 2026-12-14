@@ -5,7 +5,8 @@
 # need both 3090s run alone on them. ComfyUI is a4.comfyui (the spare A2000,
 # preferred) and c2.comfyui (swaps with the c2 LLM; models over 12 GB), reached
 # via /upstream/<id>/ and unlisted from /v1/models.
-# Address models by card id: c0.<model> / c2.<model>, or the whole-box id.
+# Address models by plain name (llama-swap chooses the card, see `booking`), by card
+# id (c0.<model> / c2.<model>), or by the whole-box id.
 # Regenerate: python3 gen_config.py > config.yaml
 #
 # HF AUTH: deliberately NOT passed as -e HF_TOKEN/-e HUGGING_FACE_HUB_TOKEN.
@@ -1311,6 +1312,183 @@ models:
     concurrencyLimit: 32
     unlisted: true
 
+
+selectors:
+  "gemma-26b":
+    strategy: place
+    targets:
+      - "c0.gemma-26b"
+      - "c2.gemma-26b"
+  "gemma-e4b":
+    strategy: place
+    targets:
+      - "c0.gemma-e4b"
+      - "c2.gemma-e4b"
+  "qwen3.5-4b":
+    strategy: place
+    targets:
+      - "c0.qwen3.5-4b"
+      - "c2.qwen3.5-4b"
+  "qwen3.5-4b-bf16":
+    strategy: place
+    targets:
+      - "c0.qwen3.5-4b-bf16"
+      - "c2.qwen3.5-4b-bf16"
+  "ministral-3-14b":
+    strategy: place
+    targets:
+      - "c0.ministral-3-14b"
+      - "c2.ministral-3-14b"
+  "qwythos-v2":
+    strategy: place
+    targets:
+      - "c0.qwythos-v2"
+      - "c2.qwythos-v2"
+  "qwen3.8-27b":
+    strategy: place
+    targets:
+      - "c0.qwen3.8-27b"
+      - "c2.qwen3.8-27b"
+  "qwen3.8-27b-text":
+    strategy: place
+    targets:
+      - "c0.qwen3.8-27b-text"
+      - "c2.qwen3.8-27b-text"
+  "qwen3.8-27b-int4":
+    strategy: place
+    targets:
+      - "c0.qwen3.8-27b-int4"
+      - "c2.qwen3.8-27b-int4"
+  "qwen3.8-27b-hq":
+    strategy: place
+    targets:
+      - "c0.qwen3.8-27b-hq"
+      - "c2.qwen3.8-27b-hq"
+  "qwen3.8-27b-hq-fast":
+    strategy: place
+    targets:
+      - "c0.qwen3.8-27b-hq-fast"
+      - "c2.qwen3.8-27b-hq-fast"
+  "muse-glimmer":
+    strategy: place
+    targets:
+      - "c0.muse-glimmer"
+      - "c2.muse-glimmer"
+  "granite-4.1-30b":
+    strategy: place
+    targets:
+      - "c0.granite-4.1-30b"
+      - "c2.granite-4.1-30b"
+  "qwen4-35b-a3b":
+    strategy: place
+    targets:
+      - "c0.qwen4-35b-a3b"
+      - "c2.qwen4-35b-a3b"
+  "qwen4-35b-a3b-iq4":
+    strategy: place
+    targets:
+      - "c0.qwen4-35b-a3b-iq4"
+      - "c2.qwen4-35b-a3b-iq4"
+  "inkling-2-mini":
+    strategy: place
+    targets:
+      - "c0.inkling-2-mini"
+      - "c2.inkling-2-mini"
+  "gemma-26b-gguf":
+    strategy: place
+    targets:
+      - "c0.gemma-26b-gguf"
+      - "c2.gemma-26b-gguf"
+  "qwen3.5-4b-gguf":
+    strategy: place
+    targets:
+      - "c0.qwen3.5-4b-gguf"
+      - "c2.qwen3.5-4b-gguf"
+  "mineru":
+    strategy: place
+    targets:
+      - "a2.mineru"
+
+booking:
+  url: "${env.GQ_BOOKINGS_URL}"
+  mode: report   # enforce = refuse requests without a booking (SPEC-gpu-booking.md)
+  services:
+    mineru: "mineru"
+    comfyui: "c2.comfyui"
+    "comfyui.a2000": "a4.comfyui"
+  devices:
+    "GPU-a8c640ca-4d44-440b-5caf-28eca88ea7c1":
+      gb: 24
+      index: 1
+      models:
+        - "c0.gemma-26b"
+        - "c0.gemma-e4b"
+        - "c0.qwen3.5-4b"
+        - "c0.qwen3.5-4b-bf16"
+        - "c0.ministral-3-14b"
+        - "c0.qwythos-v2"
+        - "c0.qwen3.8-27b"
+        - "c0.qwen3.8-27b-text"
+        - "c0.qwen3.8-27b-int4"
+        - "c0.qwen3.8-27b-hq"
+        - "c0.qwen3.8-27b-hq-fast"
+        - "c0.muse-glimmer"
+        - "c0.granite-4.1-30b"
+        - "c0.qwen4-35b-a3b"
+        - "c0.qwen4-35b-a3b-iq4"
+        - "c0.inkling-2-mini"
+        - "c0.gemma-26b-gguf"
+        - "c0.qwen3.5-4b-gguf"
+        - "Qwen3.6-35B-A3B-AWQ-4bit"
+        - "Qwen3.6-35B-A3B-32k-128seqs"
+        - "Muse-Glimmer-30B-split"
+        - "Qwen3.8-27B-split"
+        - "qwen4-35b-a3b-split"
+        - "deepseek-v4-flash"
+        - "gpt-oss-120b"
+        - "qwen3.8-flash-next"
+        - "glm-5.3-flash"
+    "GPU-094f1ca3-2155-7b04-b5aa-4abae3b5ffeb":
+      gb: 24
+      index: 0
+      models:
+        - "c2.gemma-26b"
+        - "c2.gemma-e4b"
+        - "c2.qwen3.5-4b"
+        - "c2.qwen3.5-4b-bf16"
+        - "c2.ministral-3-14b"
+        - "c2.qwythos-v2"
+        - "c2.qwen3.8-27b"
+        - "c2.qwen3.8-27b-text"
+        - "c2.qwen3.8-27b-int4"
+        - "c2.qwen3.8-27b-hq"
+        - "c2.qwen3.8-27b-hq-fast"
+        - "c2.muse-glimmer"
+        - "c2.granite-4.1-30b"
+        - "c2.qwen4-35b-a3b"
+        - "c2.qwen4-35b-a3b-iq4"
+        - "c2.inkling-2-mini"
+        - "c2.gemma-26b-gguf"
+        - "c2.qwen3.5-4b-gguf"
+        - "c2.comfyui"
+        - "Qwen3.6-35B-A3B-AWQ-4bit"
+        - "Qwen3.6-35B-A3B-32k-128seqs"
+        - "Muse-Glimmer-30B-split"
+        - "Qwen3.8-27B-split"
+        - "qwen4-35b-a3b-split"
+        - "deepseek-v4-flash"
+        - "gpt-oss-120b"
+        - "qwen3.8-flash-next"
+        - "glm-5.3-flash"
+    "GPU-689f1c3c-d1f7-f348-29d3-90c12a0b5d43":
+      gb: 12
+      index: 2
+      models: ["a2.mineru"]
+      shared: {"a2.mineru": 6}
+    "GPU-037627b2-a49d-77c6-4b97-dc914ce581e9":
+      gb: 12
+      index: 4
+      models: ["a4.comfyui"]
 
 routing:
   router:

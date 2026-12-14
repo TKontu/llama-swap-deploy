@@ -38,6 +38,9 @@ services:
       # It is also what each ComfyUI container inherits: gen_config.py emits a bare
       # `-e LLAMASWAP_API_KEY`, so the value never appears in GET /running.
       - LLAMASWAP_API_KEY=${LLAMASWAP_API_KEY:-}
+      # Where llama-swap reads gq's bookings (docker/llama-swap/README.md). If nothing answers there,
+      # llama-swap still works: plain model names then only use empty cards and evict nothing.
+      - GQ_BOOKINGS_URL=${GQ_BOOKINGS_URL:-http://127.0.0.1:8800/bookings}
       # HF_TOKEN is intentionally NOT injected. It was only ever here so that
       # `${env.HF_TOKEN}` could be interpolated into each model's `docker run`
       # line -- which llama-swap then echoed back, in plaintext, from GET /running.

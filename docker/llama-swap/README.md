@@ -1,0 +1,16 @@
+# llama-swap with bookings
+
+`booking.patch` applies to the llama-swap version pinned in `Dockerfile`. It does four things:
+
+- **`place` selectors:** a plain model name goes to the card where the model is loaded, else to a free
+  card, else to the card whose model has no booking and has been idle longest, else 503 + `Retry-After`.
+- **Passes:** a running booking's pass works as an API key for the models it covers, and for nothing else.
+- **Report or enforce:** requests without a booking are logged (`mode: report`) or refused with 403
+  (`mode: enforce`).
+- **Release:** when a model's last booking ends, it is unloaded after its running requests finish.
+
+Without a `booking:` section, llama-swap behaves as upstream. The design is in `SPEC-gpu-booking.md`.
+
+To change the patch: clone the pinned tag, `git apply booking.patch`, edit, run `go test ./internal/...`,
+then write `git add -AN . && git diff` back to `booking.patch`. To move to a new llama-swap version,
+change `LLAMA_SWAP_VERSION` and `LLAMA_SWAP_COMMIT` in `Dockerfile` and make the patch apply.
