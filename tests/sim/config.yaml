@@ -62,16 +62,20 @@ models:
     ttl: 3
     concurrencyLimit: 32
     unlisted: true
-# As in gen_config.py -> selector_block.
+  # As in gen_config.py -> not_loaded_entry / selector_block.
+  "not-loaded":
+    cmd: sh -c 'echo "model is not loaded" >&2; exit 1' sh ${PORT}
+    proxy: http://127.0.0.1:${PORT}
+    unlisted: true
 selectors:
   "other":
     strategy: warm
-    targets: ["c0.other", "c2.other"]
+    targets: ["not-loaded", "c0.other", "c2.other"]
 routing:
   router:
     use: matrix
     settings:
       matrix:
         sets:
-          cards: "(c0.llm | c0.other) & (c2.llm | c2.other | c2.comfyui) & a4.comfyui & a2.mineru"
-          wholebox: "(wholebox) & a4.comfyui & a2.mineru"
+          cards: "(c0.llm | c0.other) & (c2.llm | c2.other | c2.comfyui) & a4.comfyui & a2.mineru & not-loaded"
+          wholebox: "(wholebox) & a4.comfyui & a2.mineru & not-loaded"

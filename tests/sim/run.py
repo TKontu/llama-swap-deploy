@@ -732,13 +732,45 @@ def case_selector_follows_starting_card(sim):
     check(not sim.at("c0.llm", "stopped"), "c0's model was evicted")
 
 
-def case_selector_cold_takes_first_card(sim):
-    """Known limit: cold, it starts on c0 and evicts c0's model although c2 is empty. This is why
-    gq loads the model on the granted card first."""
-    sim.llm("c0.llm", "busy", 0).join()
-    sim.llm("other", "plain", 0).join()
-    check(sim.at("c0.other", "begin", "plain"), "cold start did not go to c0")
-    check(sim.at("c0.llm", "stopped"), "c0's model was expected to be evicted")
+def case_selector_cold_fails_without_evicting(sim):
+    """A plain name for a model that is loaded nowhere fails, and evicts nothing on either slot set."""
+    for loaded in ("c0.llm", "wholebox"):
+        sim.llm(loaded, f"load-{loaded}", 0).join()
+        sim.llm("other", f"plain-{loaded}", 0).join()
+        check(sim.results[f"plain-{loaded}"][2] >= 500, "a cold plain name did not fail")
+        check(not sim.at(loaded, "stopped"), f"{loaded} was evicted")
+    check(not sim.at("c0.other", "started") and not sim.at("c2.other", "started"), "a model was started")
+
+
+def case_production_config_loads(sim):
+    """The real config.yaml is accepted by the pinned llama-swap. No model is started by a load;
+    the one request here resolves to not-loaded, which needs no docker and no GPU."""
+    port = LS_PORT + 100
+    with open(os.path.join(SIM, "llama-swap-prod.log"), "w") as log:
+        proc = subprocess.Popen(
+            [sim.binary, "--config", os.path.join(REPO, "config.yaml"), "--listen", f"127.0.0.1:{port}"],
+            env=dict(os.environ, LLAMASWAP_API_KEY=KEY), start_new_session=True,
+            stdout=log, stderr=subprocess.STDOUT)
+    try:
+        conn = None
+        for _ in range(100):
+            check(proc.poll() is None, "llama-swap refused config.yaml (see llama-swap-prod.log)")
+            try:
+                conn = httpclient.HTTPConnection("127.0.0.1", port, timeout=10)
+                conn.request("GET", "/health")
+                if conn.getresponse().read() is not None:
+                    break
+            except OSError:
+                time.sleep(0.1)
+        conn = httpclient.HTTPConnection("127.0.0.1", port, timeout=20)
+        conn.request("POST", "/v1/chat/completions",
+                     json.dumps({"model": "qwen3.8-27b", "messages": []}),
+                     {"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"})
+        check(conn.getresponse().status == 500, "a cold plain name did not fail with 500")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(20)
 
 
 CASES = [case_render_outlives_ttl, case_no_gap_at_submit, case_gateway_sequence,
@@ -752,7 +784,8 @@ CASES = [case_render_outlives_ttl, case_no_gap_at_submit, case_gateway_sequence,
          case_mineru_health_does_not_load, case_mineru_sync_outlives_ttl,
          case_mineru_wholebox_coexists, case_mineru_async_polling, case_mineru_port_is_narrow,
          case_mineru_drain, case_selector_follows_loaded_card,
-         case_selector_follows_starting_card, case_selector_cold_takes_first_card]
+         case_selector_follows_starting_card, case_selector_cold_fails_without_evicting,
+         case_production_config_loads]
 
 # Cases that need llama-swap started with apiKeys configured.
 KEY_CASES = {"case_api_key_lan", "case_api_key_browser_ui", "case_api_key_hold_still_opens",

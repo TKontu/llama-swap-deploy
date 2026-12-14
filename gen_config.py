@@ -1212,21 +1212,36 @@ def mineru_entry():
     )
 
 
+# First target of every selector: a model that never starts (see selector_block).
+NOT_LOADED = "not-loaded"
+
+
+def not_loaded_entry():
+    # ${PORT} is an unused argument: llama-swap rejects a `proxy` with ${PORT} unless `cmd` has it.
+    return (
+        f'  "{NOT_LOADED}":\n'
+        f"    cmd: |\n"
+        f"      sh -c 'echo \"model is not loaded, reserve it with gq first\" >&2; exit 1' sh ${{PORT}}\n"
+        f"    proxy: http://127.0.0.1:${{PORT}}\n"
+        f"    unlisted: true\n"
+    )
+
+
 def selector_block():
     """One `warm` selector per POOL model, so a client can name a model without naming a GPU.
 
-    `warm` picks the target that is ready, else one that is starting, else the FIRST target. It
-    does not look at what else runs on a card, so a cold plain name always starts on c0 and evicts
-    c0's model even while c2 is empty. Choosing the card is therefore gq's job (/work/gpuqueue):
-    it loads the model on the card it granted, and the plain name then follows it there.
-    `spillover` is no alternative: it also starts cold on the first target, and it loads a second
-    copy on the other card under load. ComfyUI is left out: selectors don't work on /upstream/.
+    `warm` picks the target that is ready, else one that is starting, else the FIRST target, without
+    looking at what else runs on a card. With c0 first, a cold plain name would evict c0's model even
+    while c2 is empty. So the first target is NOT_LOADED, which fails to start: a cold plain name
+    gets an HTTP 500 and touches no card. Choosing the card and loading the model there is gq's job
+    (/work/gpuqueue). ComfyUI is left out: selectors don't work on /upstream/.
     """
     out = ["", "selectors:"]
     for spec in POOL:
         out.append(f'  "{spec["tok"]}":')
         out.append("    strategy: warm")
         out.append("    targets:")
+        out.append(f'      - "{NOT_LOADED}"')
         out.extend(f'      - "{label}.{spec["tok"]}"' for label, _ in CARDS)
     return out
 
@@ -1319,8 +1334,11 @@ def main():
 
     out.append("  # ===== MinerU (PDF parsing, own A2000; reached via the edge — see MINERU_ID) =====")
     out.append(mineru_entry())
-    # A slot of its own on a2, alongside everything else.
-    own_slot_ids = a4_ids + [MINERU_ID]
+    out.append("  # ===== Fallback of the plain-name selectors: always fails (see selector_block) =====")
+    out.append(not_loaded_entry())
+    # A slot of its own on a2, alongside everything else. NOT_LOADED uses no GPU, but in no set it
+    # would "run alone" and evict everything.
+    own_slot_ids = a4_ids + [MINERU_ID, NOT_LOADED]
 
     out.extend(selector_block())
 

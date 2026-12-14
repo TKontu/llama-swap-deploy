@@ -435,12 +435,11 @@ Every `POOL` model also answers to its plain name, e.g. `qwen4-35b-a3b-iq4`. Tha
 
 1. the card where the model is loaded, otherwise
 2. the card where it is starting, otherwise
-3. **always `c0`**, even if `c0` is busy with another model and `c2` is empty.
+3. nothing: the request fails with HTTP 500 and no card is touched (`not-loaded` in `config.yaml`).
 
-Because of step 3, reserve the model with `gq` first. `gq` chooses the card and loads the model
-there, and the plain name then follows it. Without a lease, a plain name can evict another project's
-model from `c0`, just as a `c0.` request can. The same applies if the model is unloaded during a
-lease, for example after its idle `ttl`.
+So a plain name never loads or evicts a model. Reserve the model with `gq`, which chooses the card
+and loads the model there; the plain name then follows it. If the model is unloaded during a lease,
+plain-name requests fail until it is loaded again.
 
 - `c0.<model>` / `c2.<model>` still work and pin the card.
 - Plain names don't work on `/upstream/<id>/` paths, so ComfyUI and MinerU have none.

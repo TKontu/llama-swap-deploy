@@ -1198,86 +1198,109 @@ models:
     concurrencyLimit: 32
     unlisted: true
 
+  # ===== Fallback of the plain-name selectors: always fails (see selector_block) =====
+  "not-loaded":
+    cmd: |
+      sh -c 'echo "model is not loaded, reserve it with gq first" >&2; exit 1' sh ${PORT}
+    proxy: http://127.0.0.1:${PORT}
+    unlisted: true
+
 
 selectors:
   "gemma-26b":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.gemma-26b"
       - "c2.gemma-26b"
   "gemma-e4b":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.gemma-e4b"
       - "c2.gemma-e4b"
   "qwen3.5-4b":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.qwen3.5-4b"
       - "c2.qwen3.5-4b"
   "qwen3.5-4b-bf16":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.qwen3.5-4b-bf16"
       - "c2.qwen3.5-4b-bf16"
   "ministral-3-14b":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.ministral-3-14b"
       - "c2.ministral-3-14b"
   "qwythos-v2":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.qwythos-v2"
       - "c2.qwythos-v2"
   "qwen3.8-27b":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.qwen3.8-27b"
       - "c2.qwen3.8-27b"
   "qwen3.8-27b-text":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.qwen3.8-27b-text"
       - "c2.qwen3.8-27b-text"
   "qwen3.8-27b-int4":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.qwen3.8-27b-int4"
       - "c2.qwen3.8-27b-int4"
   "qwen3.8-27b-hq":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.qwen3.8-27b-hq"
       - "c2.qwen3.8-27b-hq"
   "qwen3.8-27b-hq-fast":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.qwen3.8-27b-hq-fast"
       - "c2.qwen3.8-27b-hq-fast"
   "muse-glimmer":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.muse-glimmer"
       - "c2.muse-glimmer"
   "granite-4.1-30b":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.granite-4.1-30b"
       - "c2.granite-4.1-30b"
   "qwen4-35b-a3b":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.qwen4-35b-a3b"
       - "c2.qwen4-35b-a3b"
   "qwen4-35b-a3b-iq4":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.qwen4-35b-a3b-iq4"
       - "c2.qwen4-35b-a3b-iq4"
   "inkling-2-mini":
     strategy: warm
     targets:
+      - "not-loaded"
       - "c0.inkling-2-mini"
       - "c2.inkling-2-mini"
 
@@ -1325,6 +1348,7 @@ routing:
             )
             & a4.comfyui
             & a2.mineru
+            & not-loaded
           wholebox: >-
             (Qwen3.6-35B-A3B-AWQ-4bit
               | Qwen3.6-35B-A3B-32k-128seqs
@@ -1338,3 +1362,4 @@ routing:
             )
             & a4.comfyui
             & a2.mineru
+            & not-loaded
