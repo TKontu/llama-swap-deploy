@@ -85,6 +85,24 @@ llama.cpp's fastest loads probably came from the page cache:
 **Gap:** these vLLM models have no llama.cpp version: gemma-26b, gemma-e4b, qwen3.5-4b (and -bf16) and
 ministral-3-14b. qwen3.8-27b has both. Add GGUF versions first for the models that get short requests.
 
+## Priority
+
+| Level | Projects |
+|---|---|
+| High | iknos (repositories iknos and iknosreview), embed-write |
+| Medium | particlesimulation |
+| Low | everything else, including standing bookings |
+
+- The level comes from a list in `gq`, by **main repository**, so every worktree gets its project's level.
+  Only the owner changes the list.
+- Higher levels go first in the queue. Within a level, projects take turns as today, and a job's own
+  `--priority` only orders that project's jobs. It can't lift a job above its level.
+- Priority orders the **queue**. It never stops a booked job that is already running. Only standing
+  bookings give up their card, and only between requests.
+- A small job may still go ahead of a larger one if that doesn't delay it, as today.
+- Low-priority work can wait a long time while the high level is busy. `gq` shows how long each
+  booking has waited. Nothing moves up by itself.
+
 ## Placement (the fork)
 
 For a plain name, in this order:
@@ -133,9 +151,11 @@ PR #56 (selectors that only follow a loaded model) is replaced by this.
 3. No maximum length for a booking; overruns are reported.
 4. llama.cpp versions first for gemma-26b and qwen3.5-4b.
 
+5. Priority levels as listed under "Priority". Everything is low unless elevated.
+
 ## Open
 
-- Which tools get a standing booking.
+- Which tools get a standing booking. All of them are low priority. This doesn't block steps 1 to 4.
 
 ## To check before building
 
