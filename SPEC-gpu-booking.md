@@ -1,6 +1,8 @@
 # Spec: booked GPU work, placed by llama-swap
 
-Status: **proposal, 2026-12-14**. Nothing here is built unless the text says so.
+Status, 2026-12-14: the owner agreed to the design. `gq`'s priorities, passes and `/bookings` are live.
+The llama-swap part is built (PR #59), not deployed. Not built yet: idle and start limits, reports of
+unbooked GPU processes, the load-time warning, and enforcement.
 
 ## Goal
 
@@ -102,8 +104,8 @@ ministral-3-14b. qwen3.8-27b has both. Add GGUF versions first for the models th
 - Priority orders the **queue**. It never stops a booked job that is already running. Only standing
   bookings give up their card, and only between requests.
 - A small job may still go ahead of a larger one if that doesn't delay it, as today.
-- Low-priority work can wait a long time while the high level is busy. `gq` shows how long each
-  booking has waited. Nothing moves up by itself.
+- A waiting job moves up one level every 4 hours, so low-priority work isn't stuck behind a busy high
+  level (owner, 2026-12-14). `gq` shows how long each booking has waited.
 
 ## Placement (the fork)
 
@@ -127,7 +129,7 @@ models, but with both cards full it evicts in a fixed order, not by idle time or
 is a new selector strategy and a pass check. Everything else stays upstream, and the strategy is
 worth offering to the upstream project.
 
-## Interface between `gq` and llama-swap (agreed 2026-12-14, not built)
+## Interface between `gq` and llama-swap (live in `gq` since 2026-12-14; llama-swap side in PR #59)
 
 - **Pass:** `gqp_` + 43 random characters, returned once when booking, valid from grant to release.
   `gq` stores only its SHA-256. `gq run` sets `GQ_PASS`.
