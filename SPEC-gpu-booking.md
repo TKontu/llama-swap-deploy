@@ -58,7 +58,9 @@ Today an idle model stays loaded for 5 hours on one card, and 8 to 10 hours on b
 
 - `gq run` releases when its command ends, also after a crash. It is the required way for batch jobs.
 - Services book per batch and release at the end of it. No heartbeat for 5 minutes ends the booking.
-- A slot that is not used within 5 minutes after the signal goes to the next in the queue.
+- A slot that is not used within 5 minutes after the signal goes to the next in the queue. The project is
+  warned after 3 minutes. A job that prepares data first can ask for up to 30 minutes when it books.
+- In a booking with several models, an idle model loses only its own part; the rest continues.
 - Passing the estimate is reported, not cut off. There is no hard maximum.
 - Releasing **is** unloading, so projects need no unload call and can't unload each other's models.
 
@@ -124,6 +126,18 @@ whatever is free. A matrix of "any two models" with a start script that picks th
 models, but with both cards full it evicts in a fixed order, not by idle time or booking. The patch
 is a new selector strategy and a pass check. Everything else stays upstream, and the strategy is
 worth offering to the upstream project.
+
+## Interface between `gq` and llama-swap (agreed 2026-12-14, not built)
+
+- **Pass:** `gqp_` + 43 random characters, returned once when booking, valid from grant to release.
+  `gq` stores only its SHA-256. `gq run` sets `GQ_PASS`.
+- **`GET /bookings`** on the broker: granted bookings (models, services, level, SHA-256 of the pass), cards
+  held by direct jobs (with GB for shared ones), paused cards, and the models expected next. It holds no
+  secrets. `?after=<version>&timeout=30` waits for a change.
+- llama-swap fetches it fresh before every cold placement. `gq` checks llama-swap's live state before it
+  gives a card to a direct job.
+- `gq` reads the card from the model id in `/running` (`c0.X`, `c2.X`, `a2.mineru`). Plain names appear only
+  in requests.
 
 ## If `gq` is down
 
