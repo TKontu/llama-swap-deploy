@@ -62,6 +62,29 @@ Today an idle model stays loaded for 5 hours on one card, and 8 to 10 hours on b
 - Passing the estimate is reported, not cut off. A hard maximum per booking needs an owner decision.
 - Releasing **is** unloading, so projects need no unload call and can't unload each other's models.
 
+## Rule 4: llama.cpp for short work, vLLM for long parallel runs
+
+Rule 2 makes loads more frequent, so load time matters more. Measured by `gq`, few samples so far, and
+llama.cpp's fastest loads probably came from the page cache:
+
+| Engine | Model | Load |
+|---|---|---|
+| llama.cpp | qwen4-35b-a3b-iq4 | 9-21 s (5 loads) |
+| llama.cpp | granite-4.1-30b | 9-29 s (2 loads) |
+| HyperQwen (vLLM fork) | qwen3.8-27b-hq | 138 s (1 load) |
+| vLLM | gemma-26b | 428 s (1 load) |
+
+- **Short work, or few requests at a time: llama.cpp.** This is the default.
+- **vLLM only when both hold:** many requests in parallel, and a run long enough that loading is at most
+  about 10% of it. That is roughly 25 min for qwen3.8-27b-hq and 70 min for gemma-26b.
+- A long run with one request at a time gains little from vLLM, which is fast through batching.
+- `gq` warns when a booking is too short for its model's load time, and names the llama.cpp version if
+  there is one. It **never swaps the version by itself**: the two use different quantizations, so
+  answers can differ, and an evaluation must know which one it ran.
+
+**Gap:** these vLLM models have no llama.cpp version: gemma-26b, gemma-e4b, qwen3.5-4b (and -bf16) and
+ministral-3-14b. qwen3.8-27b has both. Add GGUF versions first for the models that get short requests.
+
 ## Placement (the fork)
 
 For a plain name, in this order:
@@ -96,10 +119,11 @@ valid, no model is evicted for another, and unknown passes get 503. Administrati
 | 1 | `gq` | passes, a bookings endpoint for llama-swap, expiry of unused slots, "any A2000 with N GB" |
 | 2 | fork | placement, pass check in **report-only** mode, unload on release |
 | 3 | this repo | build the fork, allowed cards, MinerU on any allowed A2000, simulation cases |
-| 4 | projects | `gq run` and plain names; the report shows who still has no booking |
-| 5 | all | switch the pass check to **enforce**, then remove `c0.`/`c2.` and change the shared key |
+| 4 | this repo | llama.cpp versions of the vLLM-only models that get short requests |
+| 5 | projects | `gq run` and plain names; the report shows who still has no booking |
+| 6 | all | switch the pass check to **enforce**, then remove `c0.`/`c2.` and change the shared key |
 
-Step 5 comes last on purpose: enforcing earlier stops every project that has not moved.
+Step 6 comes last on purpose: enforcing earlier stops every project that has not moved.
 PR #56 (selectors that only follow a loaded model) is replaced by this.
 
 ## Open decisions
@@ -108,6 +132,7 @@ PR #56 (selectors that only follow a loaded model) is replaced by this.
 2. Which tools get a standing booking.
 3. Direct GPU programs without a booking: report only, or stop them?
 4. A hard maximum length for one booking?
+5. Which vLLM-only models get a llama.cpp version first?
 
 ## To check before building
 
