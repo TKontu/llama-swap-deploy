@@ -273,24 +273,23 @@ Three entries for a consumer's model comparison (Iknos `SVC-274`); README → "C
 
 Goal: the A2000 is free for other work between parses. README → "MinerU".
 
-- [ ] Remove the always-on `mineru-api` container, then set `EDGE_MINERU_LISTEN=:8008` (README order).
-- [ ] Measure the cold start: container start to `/health`, and the first parse against the second.
+- [x] Remove the always-on `mineru-api` container, then set `EDGE_MINERU_LISTEN=:8008` (README order).
+- [x] Cold start: 35 s for the first parse (one page, pipeline backend), 0.6 s for the second.
 - [ ] Kyokki's `MINERU_TIMEOUT` is 120 s and falls back to vision on timeout: raise it if the cold
   start plus a receipt doesn't fit. Check Iknos's `PARSER_TIMEOUT_S` the same way.
 - [ ] Hermes' `mineru_pdf.py` uses `/tasks`: make sure `collect` runs within 15 min of `submit`.
-- [ ] Confirm GPU 2 is empty 15 min after the last parse.
+- [x] GPU 2 was empty 15 min after the last parse.
 - [ ] `gq`: map `a2.` to GPU 2 and update the `mineru` service (gpuqueue session).
 
-## Inkling 2 Mini: one-card planning trial (2026-12-13)
+## Inkling 2 Mini: one-card planning model (2026-12-13)
 
 `c0.`/`c2.inkling-2-mini`, see README → "Inkling 2 Mini".
 
-- [ ] Pre-download `UD-Q4_K_XL` + `mmproj-F16` to `/fast/gguf` (README command).
-- [ ] First load (under a `gq` lease): record VRAM, KV and compute buffer sizes in `gen_config.py`.
-- [ ] Smoke: plain chat, one image, one tool call with `tool_choice: "auto"`, and
-  `reasoning_effort: "none"`.
-- [ ] Decode tok/s at a short prompt and near 60k tokens.
-- [ ] Compare with `c2.qwen3.8-27b` on real planning prompts; keep or retire.
+- [x] Weights on `/fast/gguf`; first load measured 2026-12-13 (numbers in `gen_config.py`).
+- [x] Smoke: chat, image, tool call with `tool_choice: "auto"`, 55k-token needle. `reasoning_effort:
+  "none"` answers correctly but still thinks briefly.
+- [x] Kept (owner, 2026-12-13). The comparison with `qwen3.8-27b` happens in the projects, not here.
+- [ ] Optional: a longer context; ~3.5 GiB is free at 65536.
 
 ## Ministral 3 14B: one-card SVC-274 arm (2026-10-09)
 

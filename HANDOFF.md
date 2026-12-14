@@ -127,7 +127,8 @@ images and never drains. Deploys are manual until the fix below lands.
 - **`c0.`/`c2.ministral-3-14b` (2026-10-09, SVC-274 one-card arm) is in the config but not yet
   loaded on the host.** Pre-download its weights first (README → "Ministral 3 14B"), then record
   the first load's VRAM/KV lines (TODO → "Ministral 3 14B").
-- **Switch MinerU's clients over**: README → "MinerU", TODO → "MinerU on request".
+- **MinerU on request is live** (2026-12-13). Open: client timeouts and Hermes' `/tasks` use (TODO →
+  "MinerU on request").
 - Drop Infinity's duplicate bge-m3 if nothing uses it (Iknos embeds via TEI).
 - Propose a queue-aware "busy" check for ComfyUI to llama-swap upstream; if it lands, drop the
   hold.
