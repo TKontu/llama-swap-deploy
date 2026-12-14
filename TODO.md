@@ -291,6 +291,12 @@ Goal: the A2000 is free for other work between parses. README → "MinerU".
 - [x] Kept (owner, 2026-12-13). The comparison with `qwen3.8-27b` happens in the projects, not here.
 - [ ] Optional: a longer context; ~3.5 GiB is free at 65536.
 
+## llama.cpp versions for short work (2026-12-14)
+
+- [ ] Pre-download `gemma-26b-gguf` and `qwen3.5-4b-gguf` (README → "llama.cpp or vLLM?").
+- [ ] First load of each: VRAM, tok/s, load time, image, tool call. Record them in `gen_config.py`.
+- [ ] `gemma-e4b` and `ministral-3-14b` are still vLLM only.
+
 ## Ministral 3 14B: one-card SVC-274 arm (2026-10-09)
 
 `c0.`/`c2.ministral-3-14b`: `mistralai/Ministral-3-14B-Instruct-2512` @ `29439f81`, official FP8

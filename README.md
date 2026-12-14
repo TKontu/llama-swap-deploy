@@ -1176,3 +1176,31 @@ Added 2026-12-13 as a planning model. Kept after the first-load checks; projects
   docker run -d --name dl-inkling --entrypoint hf -v /models/hf-cache:/root/.cache/huggingface -v /fast/gguf:/fast-gguf -e HF_XET_CACHE=/fast-gguf/.xet-cache ghcr.io/tkontu/llamacpp-qwen4b:latest download unsloth/Inkling-2-Mini-GGUF Inkling-2-Mini-UD-Q4_K_XL.gguf mmproj-F16.gguf --revision 8078d149286eec7193795413b9e0643da6d11fa1 --local-dir /fast-gguf/unsloth_Inkling-2-Mini-GGUF
   docker logs -f dl-inkling
   ```
+
+---
+
+## llama.cpp or vLLM? (short work vs long runs)
+
+| Work | Use | Why |
+|---|---|---|
+| Short, or only a few requests at a time | llama.cpp | loaded in 9 to 40 s so far |
+| Long, with many requests in parallel | vLLM | faster in batches, but 138 s (`qwen3.8-27b-hq`) and 428 s (`gemma-26b`) to load |
+
+| llama.cpp | vLLM version | Slots x context |
+|---|---|---|
+| `c0.`/`c2.gemma-26b-gguf` (QAT, UD-Q4_K_XL) | `gemma-26b` | 4 x 32768 |
+| `c0.`/`c2.qwen3.5-4b-gguf` (Q8_0) | `qwen3.5-4b` | 8 x 32768 |
+| `c0.`/`c2.qwen3.8-27b` (UD-Q4_K_XL) | `qwen3.8-27b-int4`, `qwen3.8-27b-hq` | 4 x 16384 |
+
+- **The versions use different weights**, so answers can differ. Don't mix them in one evaluation.
+- Both new entries take images and have thinking off. Turn it on per request with
+  `chat_template_kwargs: {"enable_thinking": true}`.
+- `gemma-26b-gguf`: tool calls with nested arguments can run until `max_tokens` (llama.cpp #32561).
+- **Not measured yet**: VRAM, speed and load time are estimates until the first load.
+- Pre-download on the host (about 20.6 GB):
+
+```bash
+IMG=ghcr.io/tkontu/llamacpp-qwen4b:latest
+docker run --rm --entrypoint hf -v /models/hf-cache:/root/.cache/huggingface -v /fast/gguf:/fast-gguf -e HF_XET_CACHE=/fast-gguf/.xet-cache $IMG download unsloth/gemma-4-26B-A4B-it-qat-GGUF gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf mmproj-F16.gguf --local-dir /fast-gguf/unsloth_gemma-4-26B-A4B-it-qat-GGUF
+docker run --rm --entrypoint hf -v /models/hf-cache:/root/.cache/huggingface -v /fast/gguf:/fast-gguf -e HF_XET_CACHE=/fast-gguf/.xet-cache $IMG download unsloth/Qwen3.5-4B-GGUF Qwen3.5-4B-Q8_0.gguf mmproj-F16.gguf --local-dir /fast-gguf/unsloth_Qwen3.5-4B-GGUF
+```
