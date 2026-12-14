@@ -983,7 +983,8 @@ Clients use the **edge's MinerU port**, which speaks MinerU's own API and needs 
 | anything else | 404 |
 
 - **The first request waits for a cold start**, so client timeouts must cover container start, model
-  load and the parse. Not measured yet.
+  load and the parse. Measured 2026-12-13 with a one-page PDF: 35 s cold, 0.6 s warm. The first load
+  after a reboot may be slower.
 - **`/tasks` needs polling.** llama-swap can't see a background parse. Each poll restarts the 15 min;
   a client that stays away longer loses the job and its result.
 - **One parse load at a time is still the rule** for shared use: take the `gq` lease first.
@@ -991,6 +992,8 @@ Clients use the **edge's MinerU port**, which speaks MinerU's own API and needs 
   loads MinerU and keeps it loaded.
 
 ### Switching over from the always-on container
+
+Done on the inference host on 2026-12-13. Kept for a rebuild or another host.
 
 The port defaults to `127.0.0.1:9294`, so deploying this changes nothing for clients by itself.
 
@@ -1145,24 +1148,27 @@ is only the n-gram table). Apache-2.0. Image `llamacpp-qwen4b` (`b12969`, first 
 
 ## Inkling 2 Mini (llama.cpp, one 3090, weights on /fast)
 
-Added 2026-12-13 as a planning candidate, on trial against `qwen3.8-27b`.
+Added 2026-12-13 as a planning model. Kept after the first-load checks; projects compare it with
+`qwen3.8-27b` on their own work.
 `unsloth/Inkling-2-Mini-GGUF` @ `8078d149`, `UD-Q4_K_XL`. Apache-2.0. Image `llamacpp-qwen4b`
 (`b12969`, shared with Qwen4-35B-A3B).
 
-| Model ID | GPUs | VRAM (est.) | Context | Thinking default |
+| Model ID | GPUs | VRAM | Context | Thinking default |
 |---|---|---|---|---|
-| `c0.`/`c2.inkling-2-mini` | one 3090 | ~19 GiB + compute buffers | 1 × 65536 | `reasoning_effort=medium` |
+| `c0.`/`c2.inkling-2-mini` | one 3090 | 19.6 GiB | 1 × 65536 | `reasoning_effort=medium` |
 
 - **Text and images.** The image projector is loaded.
 - **Always set `max_tokens`.** The model can think without end
   ([llama.cpp #32836](https://github.com/ggml-org/llama.cpp/issues/32836)).
 - **Thinking per request:** `"chat_template_kwargs": {"reasoning_effort": "none"}`. Valid values:
-  `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Any other name is an error.
+  `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Any other name is an error. `none` still
+  gave a short trace when tested, so don't rely on it for zero thinking.
 - **Use `tool_choice: "auto"`.** `"required"` can loop until `max_tokens`, and `"none"` can return
   empty content ([#33667](https://github.com/ggml-org/llama.cpp/issues/33667)).
 - **No speculative decoding.** The DSpark drafter has an open load bug
   ([#33091](https://github.com/ggml-org/llama.cpp/issues/33091)).
-- **Not measured yet.** Record the first load's VRAM and tok/s in `gen_config.py`.
+- **Measured 2026-12-13:** 73 tok/s decode (59 with a 55k-token prompt), about 1,050 tok/s prefill,
+  40 s from cold to the first answer.
 - **Pre-download** on the host before the first request (about 18.3 GB, no GPU needed). It runs
   detached, so it survives a dropped SSH session:
 

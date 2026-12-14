@@ -560,20 +560,25 @@ POOL = [
     dict(tok="qwen4-35b-a3b-iq4", backend="gguf", **QWEN4_IQ4_GGUF, **QWEN4_MTP,
          ctx=65536, par=1, ot=QWEN4_PLE_CPU),
     # Inkling-2-Mini (Thinking Machines, 2026-11-20, Apache-2.0): looped MoE, 26.4B total / ~5.4B
-    # effective active, native vision. A one-card planning candidate, on trial against qwen3.8-27b.
+    # effective active, native vision. A one-card planning model; projects compare it themselves.
     # The official instruct weights: not -Base, not a community fine-tune.
     #
     # UD-Q4_K_XL: 98.0% same top token as UD-Q8_K_XL (unsloth's table). BF16 is 48.6 GiB, and
     # UD-Q8_K_XL (21.3 GiB) leaves ~2 GiB for everything else.
     #
-    # VRAM, one 3090 (~23.3 GiB), ESTIMATE from config.json (not measured):
+    # MEASURED 2026-12-13 on c2 (b12969): 20,022 MiB loaded, 20,070 MiB after a 55,653-token prompt, so
+    # ~3.5 GiB of the card stays free. Decode 73 tok/s on short prompts, 59 at 55k; prefill 1,046 tok/s
+    # at 55k. Cold load + first answer 40 s. Image, tool call ("auto") and a 55k needle all passed.
+    # reasoning_effort "none" still produced a short trace.
+    #
+    # Where the VRAM goes, worked out from config.json before the first load:
     #   weights 16.42 + mmproj-F16 0.60 = 17.0 GiB
     #   KV f16: 24 layers, the middle 12 (6-17) run three times, each pass with its own cache. Only
     #   layers 5/11/17/23 are global -> 2 + 2 x 3 = 8 global applications x 8 KV heads x 128 x 2
     #   (K,V) x 2 B = 32 KiB/token -> 65536 = 2.0 GiB; the local ones are windowed at 1024 (~0.2 GiB)
     #   = ~19.2 GiB before compute buffers.
-    # The compute buffer is the unknown: the relative-position bias made a mainline build ask for
-    # 32 GiB at 256K (insiderllm.com, 2026-11-26). So start at 65536 and raise it only once measured.
+    # There is room for more than 65536, but measure first: the relative-position bias made a mainline
+    # build ask for a 32 GiB compute buffer at 256K (insiderllm.com, 2026-11-26).
     #
     # par=1: one planner at a time; a second slot would double the KV.
     # No drafter: the DSpark GGUF has an open load bug (llama.cpp #33091).
