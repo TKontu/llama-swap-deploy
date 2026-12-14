@@ -148,7 +148,8 @@ and groups cannot express that without enumerating every pair of models.
 
 History: this replaced ~35 generated `pairNN` groups (`swap: false, exclusive: true`), which
 could only co-load pre-enumerated pairs in a fixed card orientation and evicted both cards on
-every switch. The old callsigns remain as aliases for now (README → "Legacy callsigns").
+every switch. The old callsigns are gone. Plain `<model>` names are `warm` selectors that follow the
+card where the model is loaded; choosing the card is `gq`'s job (README → "Plain model names").
 
 ## GPU / VRAM placement strategy (manual, explicit)
 

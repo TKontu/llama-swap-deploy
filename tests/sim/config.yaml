@@ -22,6 +22,16 @@ models:
     proxy: http://127.0.0.1:${PORT}
     ttl: 0
     concurrencyLimit: 64
+  "c0.other":
+    cmd: python3 fake_llm.py ${PORT} ${MODEL_ID}
+    proxy: http://127.0.0.1:${PORT}
+    ttl: 0
+    concurrencyLimit: 64
+  "c2.other":
+    cmd: python3 fake_llm.py ${PORT} ${MODEL_ID}
+    proxy: http://127.0.0.1:${PORT}
+    ttl: 0
+    concurrencyLimit: 64
   "wholebox":
     cmd: python3 fake_llm.py ${PORT} ${MODEL_ID}
     proxy: http://127.0.0.1:${PORT}
@@ -52,11 +62,16 @@ models:
     ttl: 3
     concurrencyLimit: 32
     unlisted: true
+# As in gen_config.py -> selector_block.
+selectors:
+  "other":
+    strategy: warm
+    targets: ["c0.other", "c2.other"]
 routing:
   router:
     use: matrix
     settings:
       matrix:
         sets:
-          cards: "(c0.llm) & (c2.llm | c2.comfyui) & a4.comfyui & a2.mineru"
+          cards: "(c0.llm | c0.other) & (c2.llm | c2.other | c2.comfyui) & a4.comfyui & a2.mineru"
           wholebox: "(wholebox) & a4.comfyui & a2.mineru"

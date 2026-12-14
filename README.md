@@ -428,27 +428,25 @@ Every `POOL` model must therefore fit **one** 3090 on its own.
 > ⚠️ Don't reach for pinning (`persistent`-style) behaviour to keep a model loaded — it would
 > starve its card. Nothing is preloaded: every model loads on its first request.
 
-### Legacy callsigns (transitional)
+### Plain model names (the client doesn't pick a GPU)
 
-The previous config enumerated co-load pairs as `pairNN.<model>` groups, plus a hand-written
-`x2extract` group and bare `<model>` standalone entries. Those names are still accepted, as
-**aliases** of the card entry they used to load on:
+Every `POOL` model also answers to its plain name, e.g. `qwen4-35b-a3b-iq4`. That is a llama-swap
+**selector** with the `warm` strategy, resolved on every request:
 
-| Old callsign | Resolves to |
-|---|---|
-| `pairNN.<first member>` | `c0.<model>` |
-| `pairNN.<second member>` | `c2.<model>` |
-| `x2extract.qwen3.5-4b-a` / `-b` | `c0.qwen3.5-4b` / `c2.qwen3.5-4b` |
-| `<model>` (bare) | `c0.<model>` |
+1. the card where the model is loaded, otherwise
+2. the card where it is starting, otherwise
+3. **always `c0`**, even if `c0` is busy with another model and `c2` is empty.
 
-The table is frozen in `LEGACY_PAIRS` at the old pair01–pair35 numbering, and
-`includeAliasesInList: true` keeps the names visible in `/v1/models`. One behaviour differs:
-requesting a `pairNN` member no longer evicts the other card. vLLM entries set
-`useModelName`, because llama-swap forwards the requested (alias) name and vLLM rejects any
-name but its `--served-model-name`.
+Because of step 3, reserve the model with `gq` first. `gq` chooses the card and loads the model
+there, and the plain name then follows it. Without a lease, a plain name can evict another project's
+model from `c0`, just as a `c0.` request can. The same applies if the model is unloaded during a
+lease, for example after its idle `ttl`.
 
-Move consumers to `c0.`/`c2.` IDs, then delete `LEGACY_PAIRS`, `LEGACY_X2EXTRACT` and
-`includeAliasesInList`.
+- `c0.<model>` / `c2.<model>` still work and pin the card.
+- Plain names don't work on `/upstream/<id>/` paths, so ComfyUI and MinerU have none.
+- If the model is loaded on both cards, plain-name requests all go to `c0`.
+
+The old `pairNN.*` and `x2extract.*` names were removed on 2026-09-20.
 
 ---
 

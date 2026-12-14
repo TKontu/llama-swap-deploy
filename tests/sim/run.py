@@ -706,6 +706,41 @@ def case_mineru_drain(sim):
     check(mineru("GET", "/health")[0] == 200, "health failed during a drain")
 
 
+def case_selector_follows_loaded_card(sim):
+    """A plain name goes to the card where the model is loaded, and leaves the other card alone."""
+    sim.llm("c0.llm", "busy", 0).join()
+    sim.llm("c2.other", "load", 0).join()
+    sim.llm("other", "plain", 0).join()
+    check(sim.results["plain"][2] == 200, "the plain name was not served")
+    check(sim.at("c2.other", "begin", "plain"), "the plain name did not reach the loaded card")
+    check(not sim.at("c0.other", "started"), "a second copy was started on c0")
+    check(not sim.at("c0.llm", "stopped"), "c0's model was evicted")
+
+
+def case_selector_follows_starting_card(sim):
+    """The first plain-name request may arrive while gq's load is still running."""
+    sim.llm("c0.llm", "busy", 0).join()
+    threads = [sim.llm("c2.other", "load", 0)]
+    end = time.time() + 10
+    while not any(m["model"] == "c2.other" for m in json.loads(http("GET", "/running")[1])["running"]):
+        check(time.time() < end, "c2.other never started")
+        time.sleep(0.01)
+    threads.append(sim.llm("other", "plain", 0))
+    for t in threads:
+        t.join()
+    check(sim.at("c2.other", "begin", "plain"), "the plain name did not wait for the starting card")
+    check(not sim.at("c0.llm", "stopped"), "c0's model was evicted")
+
+
+def case_selector_cold_takes_first_card(sim):
+    """Known limit: cold, it starts on c0 and evicts c0's model although c2 is empty. This is why
+    gq loads the model on the granted card first."""
+    sim.llm("c0.llm", "busy", 0).join()
+    sim.llm("other", "plain", 0).join()
+    check(sim.at("c0.other", "begin", "plain"), "cold start did not go to c0")
+    check(sim.at("c0.llm", "stopped"), "c0's model was expected to be evicted")
+
+
 CASES = [case_render_outlives_ttl, case_no_gap_at_submit, case_gateway_sequence,
          case_results_kept_until_ack, case_ack_timeout, case_wholebox_waits, case_watchdog,
          case_llamaswap_unreachable, case_prompt_during_pending_swap,
@@ -716,7 +751,8 @@ CASES = [case_render_outlives_ttl, case_no_gap_at_submit, case_gateway_sequence,
          case_browser_basic_auth,
          case_mineru_health_does_not_load, case_mineru_sync_outlives_ttl,
          case_mineru_wholebox_coexists, case_mineru_async_polling, case_mineru_port_is_narrow,
-         case_mineru_drain]
+         case_mineru_drain, case_selector_follows_loaded_card,
+         case_selector_follows_starting_card, case_selector_cold_takes_first_card]
 
 # Cases that need llama-swap started with apiKeys configured.
 KEY_CASES = {"case_api_key_lan", "case_api_key_browser_ui", "case_api_key_hold_still_opens",

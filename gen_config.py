@@ -17,8 +17,9 @@ paired with every whole-box model too, so the A2000 is never cleared by a model 
 a card with. `c2.comfyui`, for models over 12 GB, joins card c2's alternatives and swaps with
 the c2 LLM like any POOL member. Both cold-load and unload when idle.
 
-Models are addressed only by their card ids: `c0.<model>` / `c2.<model>`, or the
-whole-box model id. The old pairNN / x2extract / bare-name aliases are retired.
+Models are addressed by their card ids, `c0.<model>` / `c2.<model>`, by the whole-box model id, or
+by the plain name `<model>`: a `warm` selector that follows the card where the model is loaded (see
+selector_block). The old pairNN / x2extract aliases are retired.
 Regenerate:  python3 gen_config.py > config.yaml
 """
 import json
@@ -1211,6 +1212,25 @@ def mineru_entry():
     )
 
 
+def selector_block():
+    """One `warm` selector per POOL model, so a client can name a model without naming a GPU.
+
+    `warm` picks the target that is ready, else one that is starting, else the FIRST target. It
+    does not look at what else runs on a card, so a cold plain name always starts on c0 and evicts
+    c0's model even while c2 is empty. Choosing the card is therefore gq's job (/work/gpuqueue):
+    it loads the model on the card it granted, and the plain name then follows it there.
+    `spillover` is no alternative: it also starts cold on the first target, and it loads a second
+    copy on the other card under load. ComfyUI is left out: selectors don't work on /upstream/.
+    """
+    out = ["", "selectors:"]
+    for spec in POOL:
+        out.append(f'  "{spec["tok"]}":')
+        out.append("    strategy: warm")
+        out.append("    targets:")
+        out.extend(f'      - "{label}.{spec["tok"]}"' for label, _ in CARDS)
+    return out
+
+
 def main():
     # The generated YAML has non-ASCII comments; on Windows the default stdout would mangle
     # them and write CRLF line endings.
@@ -1228,7 +1248,8 @@ def main():
     out.append("# need both 3090s run alone on them. ComfyUI is a4.comfyui (the spare A2000,")
     out.append("# preferred) and c2.comfyui (swaps with the c2 LLM; models over 12 GB), reached")
     out.append("# via /upstream/<id>/ and unlisted from /v1/models.")
-    out.append("# Address models by card id: c0.<model> / c2.<model>, or the whole-box id.")
+    out.append("# Address models by card id (c0.<model> / c2.<model>), by the whole-box id, or by the")
+    out.append("# plain <model> name, which follows the card where it is loaded (see `selectors`).")
     out.append("# Regenerate: python3 gen_config.py > config.yaml")
     out.append("#")
     out.append("# HF AUTH: deliberately NOT passed as -e HF_TOKEN/-e HUGGING_FACE_HUB_TOKEN.")
@@ -1300,6 +1321,8 @@ def main():
     out.append(mineru_entry())
     # A slot of its own on a2, alongside everything else.
     own_slot_ids = a4_ids + [MINERU_ID]
+
+    out.extend(selector_block())
 
     # `cards`: any card-0 model AND any card-2 model AND the A2000 models. Subsets are implied,
     # so any one card alone is allowed too.
