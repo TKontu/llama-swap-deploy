@@ -292,6 +292,14 @@ INKLING2_TEMPLATE_KWARGS = dict(reasoning_effort="medium")
 # unsloth's recommended settings: temperature 1.0, top_p 1.0, top_k 0, min_p 0.0.
 INKLING2_SAMPLING = sampling_args(temp=1.0, top_p=1.0, top_k=0, min_p=0.0)
 
+# Server defaults of the llama.cpp versions of gemma-26b and qwen3.5-4b. Thinking off, like their vLLM
+# entries, but a request can turn it on (chat_template_kwargs); the vLLM entries force it off.
+NO_THINKING = dict(enable_thinking=False)
+GEMMA4_SAMPLING = sampling_args(temp=1.0, top_p=0.95, top_k=64, min_p=0.0)   # its generation_config.json
+# Qwen3.5 card, non-thinking, general tasks. The card also asks for presence_penalty 1.5: left at 0,
+# because it penalises the repeated keys of JSON output. Callers can set it per request.
+QWEN35_SAMPLING = sampling_args(temp=0.7, top_p=0.8, top_k=20, min_p=0.0, presence_penalty=0.0)
+
 POOL = [
     # 65536: measured 19882 MiB @ 16800 and 20552 MiB @ 32768 (TP=1, kv_seqs 1,
     # vllm_refs/memory_footprints.json) → ~43 KiB/token, so 65536 extrapolates to
@@ -588,6 +596,29 @@ POOL = [
          repo="unsloth/Inkling-2-Mini-GGUF", hf_file="Inkling-2-Mini-UD-Q4_K_XL.gguf",
          mmproj="mmproj-F16.gguf", ctx=65536, par=1,
          template_kwargs=INKLING2_TEMPLATE_KWARGS, sampling=INKLING2_SAMPLING),
+    # llama.cpp versions of two vLLM models, for short work (owner, 2026-12-14): vLLM took 428 s to load
+    # gemma-26b, so it only pays off on long, highly parallel runs. DIFFERENT WEIGHTS from the vLLM
+    # entries: answers can differ, so an evaluation must not mix the two.
+    #
+    # gemma-26b-gguf: the same QAT weights family as gemma-26b's AWQ, in unsloth's UD-Q4_K_XL.
+    # One 3090 (~23.3 GiB), ESTIMATE from config.json, not measured:
+    #   weights 13.27 + mmproj-F16 1.11 = 14.4 GiB
+    #   KV f16: 5 global layers x 2 KV heads x 512 x 2 (K,V) x 2 B = 20 KiB/token -> 4 x 32768 = 2.5 GiB
+    #   25 local layers x 8 x 256 x 2 x 2 B = 200 KiB/cell, window 1024 x 4 slots + ubatch = ~0.9 GiB
+    #   = ~17.8 GiB before compute buffers.
+    # No MTP drafter: with --mmproj it aborts at startup (llama.cpp #30698, open).
+    # Tool calls with nested arguments can run to max_tokens (#32561, open).
+    dict(tok="gemma-26b-gguf", backend="gguf", image=LLAMACPP_QWEN4B, storage="fast",
+         repo="unsloth/gemma-4-26B-A4B-it-qat-GGUF", hf_file="gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf",
+         mmproj="mmproj-F16.gguf", ctx=32768, par=4,
+         template_kwargs=NO_THINKING, sampling=GEMMA4_SAMPLING),
+    # qwen3.5-4b-gguf: Q8_0, because at this size 8 bits cost little. ESTIMATE, not measured:
+    #   weights 4.17 + mmproj-F16 0.63 = 4.8 GiB; KV f16 8 full-attention layers x 4 x 256 x 2 x 2 B
+    #   = 32 KiB/token -> 8 x 32768 = 8.0 GiB; = ~12.8 GiB before the recurrent states and buffers.
+    dict(tok="qwen3.5-4b-gguf", backend="gguf", image=LLAMACPP_QWEN4B, storage="fast",
+         repo="unsloth/Qwen3.5-4B-GGUF", hf_file="Qwen3.5-4B-Q8_0.gguf",
+         mmproj="mmproj-F16.gguf", ctx=32768, par=8,
+         template_kwargs=NO_THINKING, sampling=QWEN35_SAMPLING),
     # MTP variant (self-speculative) — uncomment to add as its own pool member (needs a load test):
     # dict(tok="qwythos-v2-mtp", backend="gguf", repo="empero-ai/Qwythos-9B-v2-GGUF", hf_file="Qwythos-9B-v2-MTP-Q4_K_M.gguf", ctx=32768),
 ]
