@@ -37,7 +37,7 @@ llama-swap decides **where**, and nothing runs or stays loaded without a booking
 
 **Limit:** this covers work that goes through llama-swap. A CUDA program started directly on a machine
 can't be blocked this way. For those, `gq` compares the GPU processes with the bookings and reports
-any without one. Stopping them automatically is a separate decision.
+any without one. It does not stop them.
 
 ## Rule 2: idle models are unloaded
 
@@ -46,8 +46,8 @@ Today an idle model stays loaded for 5 hours on one card, and 8 to 10 hours on b
 | Situation | Unload |
 |---|---|
 | Last booking for the model released or expired | at once, after running requests finish |
-| Booked, but no requests for 10 min (proposed) | unload and end the booking; the project is told |
-| Standing booking, no requests for 5 min (proposed) | unload, keep the booking |
+| Booked, but no requests for 10 min | unload and end the booking; the project is told |
+| Standing booking, no requests for 5 min | unload, keep the booking |
 
 - "No requests" never counts a running request, however long it takes.
 - The 10 minutes start when the model is ready: gemma-26b took 428 s to load on 2026-12-14.
@@ -59,7 +59,7 @@ Today an idle model stays loaded for 5 hours on one card, and 8 to 10 hours on b
 - `gq run` releases when its command ends, also after a crash. It is the required way for batch jobs.
 - Services book per batch and release at the end of it. No heartbeat for 5 minutes ends the booking.
 - A slot that is not used within 5 minutes after the signal goes to the next in the queue.
-- Passing the estimate is reported, not cut off. A hard maximum per booking needs an owner decision.
+- Passing the estimate is reported, not cut off. There is no hard maximum.
 - Releasing **is** unloading, so projects need no unload call and can't unload each other's models.
 
 ## Rule 4: llama.cpp for short work, vLLM for long parallel runs
@@ -126,13 +126,16 @@ valid, no model is evicted for another, and unknown passes get 503. Administrati
 Step 6 comes last on purpose: enforcing earlier stops every project that has not moved.
 PR #56 (selectors that only follow a loaded model) is replaced by this.
 
-## Open decisions
+## Decided (owner, 2026-12-14)
 
-1. The limits: 10 min idle when booked, 5 min to start, 5 min for standing bookings.
-2. Which tools get a standing booking.
-3. Direct GPU programs without a booking: report only, or stop them?
-4. A hard maximum length for one booking?
-5. Which vLLM-only models get a llama.cpp version first?
+1. Limits to start with: 10 min idle when booked, 5 min to start, 5 min idle for standing bookings.
+2. Direct GPU programs without a booking are reported, not stopped.
+3. No maximum length for a booking; overruns are reported.
+4. llama.cpp versions first for gemma-26b and qwen3.5-4b.
+
+## Open
+
+- Which tools get a standing booking.
 
 ## To check before building
 
