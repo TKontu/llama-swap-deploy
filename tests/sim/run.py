@@ -832,6 +832,20 @@ def case_pass_works_as_api_key(sim, gq):
     check(status("other", KEY) == 200, "report mode refused a request without a booking")
 
 
+@with_gq
+def case_mineru_port_keeps_a_pass(sim, gq):
+    """A client's gq pass reaches llama-swap through the MinerU port, so it can be checked; a client
+    without one still gets the shared key, as before."""
+    b = booking("1", key="gqp_secret"); b["services"] = ["mineru"]
+    gq.set(bookings=[b])
+    st, body = mineru("GET", "/tasks/00000000-0000-0000-0000-000000000000",
+                      headers={"Authorization": "Bearer gqp_wrong"})
+    check(st == 403, f"a wrong pass was not checked: {st} {body[:120]!r}")
+    for h in ({"Authorization": "Bearer gqp_secret"}, {}, {"Authorization": "Bearer something"}):
+        st, body = mineru("GET", "/tasks/00000000-0000-0000-0000-000000000000", headers=h)
+        check(st not in (401, 403), f"{h} was refused: {st} {body[:120]!r}")
+
+
 def case_place_without_gq(sim):
     """gq is not running: free cards are used, nothing is evicted, card ids work as before."""
     sim.llm("llm", "a", 0).join()
@@ -877,7 +891,7 @@ CASES = [case_render_outlives_ttl, case_no_gap_at_submit, case_gateway_sequence,
          case_api_key_lan, case_api_key_browser_ui, case_api_key_hold_still_opens,
          case_browser_basic_auth,
          case_mineru_health_does_not_load, case_mineru_sync_outlives_ttl,
-         case_mineru_wholebox_coexists, case_mineru_async_polling, case_mineru_port_is_narrow,
+         case_mineru_wholebox_coexists, case_mineru_async_polling, case_mineru_port_is_narrow, case_mineru_port_keeps_a_pass,
          case_mineru_drain, case_place_uses_the_free_card, case_place_never_evicts_a_booked_model,
          case_place_avoids_direct_jobs, case_release_unloads_after_the_last_request,
          case_pass_works_as_api_key, case_place_without_gq, case_production_config_loads]

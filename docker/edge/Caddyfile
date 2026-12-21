@@ -101,6 +101,12 @@
 		@mineru path_regexp mineru ^/(file_parse|tasks|tasks/[0-9A-Fa-f-]+|tasks/[0-9A-Fa-f-]+/result)$
 		handle @mineru {
 			rewrite * /upstream/a2.mineru/{re.mineru.1}
+			# A client's gq booking pass (Bearer gqp_...) goes through, so llama-swap can check the
+			# booking. Anything else, or no header, gets the shared gateway key as before.
+			@pass header_regexp Authorization ^Bearer\s+gqp_
+			reverse_proxy @pass {$EDGE_UPSTREAM:127.0.0.1:9293} {
+				flush_interval -1
+			}
 			reverse_proxy {$EDGE_UPSTREAM:127.0.0.1:9293} {
 				header_up Authorization "Bearer {$LLAMASWAP_API_KEY:}"
 				flush_interval -1

@@ -608,6 +608,10 @@ POOL = [
     #   KV f16: 5 global layers x 2 KV heads x 512 x 2 (K,V) x 2 B = 20 KiB/token -> 4 x 32768 = 2.5 GiB
     #   25 local layers x 8 x 256 x 2 x 2 B = 200 KiB/cell, window 1024 x 4 slots + ubatch = ~0.9 GiB
     #   = ~17.8 GiB before compute buffers.
+    # MEASURED 2026-12-19 on c2 under a gq booking: cold load 38 s; 19.1 GiB after load, 19.2 GiB
+    # after image and 8 parallel requests. 129-140 tok/s single, 208 tok/s total with 8 parallel.
+    # Recall at 26k tokens correct (prefill 1857 tok/s, decode 111 tok/s on c0).
+    # Image, tool call (auto) and JSON extraction correct; JSON sometimes comes in a ```json fence.
     # No MTP drafter: with --mmproj it aborts at startup (llama.cpp #30698, open).
     # Tool calls with nested arguments can run to max_tokens (#32561, open).
     dict(tok="gemma-26b-gguf", backend="gguf", image=LLAMACPP_QWEN4B, storage="fast",
@@ -617,6 +621,9 @@ POOL = [
     # qwen3.5-4b-gguf: Q8_0, because at this size 8 bits cost little. ESTIMATE, not measured:
     #   weights 4.17 + mmproj-F16 0.63 = 4.8 GiB; KV f16 8 full-attention layers x 4 x 256 x 2 x 2 B
     #   = 32 KiB/token -> 8 x 32768 = 8.0 GiB; = ~12.8 GiB before the recurrent states and buffers.
+    # MEASURED 2026-12-19 on c2 under a gq booking: cold load 18 s; 14.1 GiB after load, 14.2 GiB in
+    # use. Recall at 27k tokens correct (prefill 5505 tok/s, decode 103 tok/s). 116-124 tok/s single, 274 tok/s total with 8 parallel. Tool call and JSON correct; weak
+    # on images (saw the colours, missed a shape): use gemma-26b-gguf for image work.
     dict(tok="qwen3.5-4b-gguf", backend="gguf", image=LLAMACPP_QWEN4B, storage="fast",
          repo="unsloth/Qwen3.5-4B-GGUF", hf_file="Qwen3.5-4B-Q8_0.gguf",
          mmproj="mmproj-F16.gguf", ctx=32768, par=8,
