@@ -1265,8 +1265,8 @@ def booking_block(card_ids, wholebox_ids):
             ("mineru", [MINERU_ID])]:
         out += [f'  "{name}":', "    strategy: place", "    targets:"]
         out += [f'      - "{t}"' for t in targets]
+    # No `mode`: bookings are informative only, requests without one are logged and served.
     out += ["", "booking:", '  url: "${env.GQ_BOOKINGS_URL}"',
-            "  mode: report   # enforce = refuse requests without a booking (SPEC-gpu-booking.md)",
             "  services:", '    mineru: "mineru"', '    comfyui: "c2.comfyui"',
             '    "comfyui.a2000": "a4.comfyui"', "  devices:"]
     for uuid, index, models in cards:

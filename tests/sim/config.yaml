@@ -69,7 +69,6 @@ selectors:
   "mineru": {strategy: place, targets: ["a2.mineru"]}
 booking:
   url: http://127.0.0.1:19401/bookings
-  mode: report
   services: {mineru: mineru}
   devices:
     "GPU-c0": {gb: 24, index: 1, models: ["c0.llm", "c0.other", "wholebox"]}

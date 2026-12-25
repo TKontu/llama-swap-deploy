@@ -2,7 +2,12 @@
 
 Status, 2026-12-14: the owner agreed to the design. `gq`'s priorities, passes and `/bookings` are live.
 The llama-swap part is built (PR #59), not deployed. Not built yet: idle and start limits, reports of
-unbooked GPU processes, the load-time warning, and enforcement.
+unbooked GPU processes, and the load-time warning.
+
+**Operator ruling, 2026-12-25: bookings and passes are informative only, never enforced.** llama-swap
+logs who uses what and serves every request. A wrong, unknown or ended pass, or one it cannot check
+because `gq` does not answer, is logged with the reason and served like a request without a booking.
+There is no enforce mode. Where the text below says "refused", "needs a pass" or "403", read "logged".
 
 ## Goal
 
@@ -28,12 +33,17 @@ llama-swap decides **where**, and nothing runs or stays loaded without a booking
 
 - When a slot opens, `gq` issues a **pass**: a random secret, valid only for that booking. The project
   sends it as its API key, so any OpenAI client works without code changes.
-- llama-swap accepts a model request only with a pass that covers that model. Otherwise it answers
-  403 with a text that says how to book.
+- llama-swap logs each model request with the booking its pass belongs to. A request without a pass,
+  or with a pass that is unknown, ended, or for another model, is logged with the reason and served.
 - The pass must not be the booking id: `gq`'s `/state` shows ids to anyone on the network.
-- The shared key keeps working only for administration: status, metrics, the UI and deploys.
-- Pinned `c0.`/`c2.` names need a pass too. They are removed once no project uses them.
-- MinerU's port (`:8008`) has no key today, because the edge adds one. It must ask for the pass.
+- The shared key keeps working, for models and for administration (status, metrics, the UI, deploys).
+  A pass never works for administration.
+- Any `gqp_...` key is accepted on the model routes, even one that matches no booking, so a pass
+  that outlived its booking keeps working. A client can release its lease before it has collected
+  its results (MinerU's `/tasks/<id>/result`, ComfyUI's `/history`).
+- Pinned `c0.`/`c2.` names work with or without a pass.
+- MinerU's port (`:8008`) needs no key, because the edge adds one. A pass sent there is passed on, so
+  the request is logged under its booking.
 - **Standing bookings** cover interactive tools that can't book each time (a chat UI, an agent). They
   are listed by name in `gq`, have low priority, and lose their card when a booking needs it.
 
@@ -143,21 +153,25 @@ worth offering to the upstream project.
 
 ## If `gq` is down
 
-llama-swap keeps the last known bookings for 10 minutes. After that, passes it already knows stay
-valid, no model is evicted for another, and unknown passes get 503. Administration still works.
+llama-swap keeps the last known bookings for 10 minutes. After that, passes it already knows keep
+their booking and no model is evicted for another. A pass it does not know is served without a
+booking and logged as "gq unreachable". After one failed fetch, requests stop asking `gq` for 30 s,
+so a `gq` that hangs adds no wait. Administration still works.
+
+The one 503 that remains while `gq` is down: a plain name whose cards are all taken by other loaded
+models gets `503 + Retry-After`, because without bookings llama-swap cannot tell which model it may
+evict. Pinned `c0.`/`c2.` names swap as before.
 
 ## Order of work
 
 | # | Where | Change |
 |---|---|---|
 | 1 | `gq` | passes, a bookings endpoint for llama-swap, expiry of unused slots, "any A2000 with N GB" |
-| 2 | fork | placement, pass check in **report-only** mode, unload on release |
+| 2 | fork | placement, pass check that only logs, unload on release |
 | 3 | this repo | build the fork, allowed cards, MinerU on any allowed A2000, simulation cases |
 | 4 | this repo | llama.cpp versions of the vLLM-only models that get short requests |
 | 5 | projects | `gq run` and plain names; the report shows who still has no booking |
-| 6 | all | switch the pass check to **enforce**, then remove `c0.`/`c2.` and change the shared key |
-
-Step 6 comes last on purpose: enforcing earlier stops every project that has not moved.
+| 6 | all | ~~switch the pass check to enforce~~ (dropped by the 2026-12-25 ruling); remove `c0.`/`c2.` once no project uses them |
 PR #56 (selectors that only follow a loaded model) is replaced by this.
 
 ## Decided (owner, 2026-12-14)
