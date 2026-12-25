@@ -209,7 +209,7 @@ It forwards everything to llama-swap, streams and websockets included, with two 
 
   | Caller | What the edge does |
   |---|---|
-  | **Loopback** (on the host; media-gateway later) | injects the API key, no challenge |
+  | **Loopback** (on the host; media-gateway later) | injects the API key, no challenge — except a gq pass (`Bearer gqp_…`), which goes through untouched |
   | **Already sends `Bearer …`** (API clients) | passes it straight through — their own key authenticates them |
   | **Anything else on the LAN** (a browser) | HTTP **Basic** login, then swaps it for the API key upstream |
 
@@ -858,7 +858,14 @@ looks idle. The image's `comfyui_hold` custom node (`docker/comfyui_hold/`) fixe
   request for the loaded model ahead of a pending swap, so an immediate next job would win.
 - **Bounded:** the hold is released after 30 min without a progress event
   (`HOLD_STALL_S`) or 4 h in total (`HOLD_MAX_S`), so a stuck job can't keep c2 forever.
-- **State:** `GET /upstream/<id>/comfyui-hold/status` (open, awaiting ack, errors).
+- **Booked:** a `/prompt` sent with a gq booking pass (`Authorization: Bearer gqp_…`, claim
+  `comfyui` or `comfyui.a2000`) lends that pass to the hold, so llama-swap sees the render as
+  booked work and not as a request without a booking. The latest pass wins and stays in memory
+  only. If llama-swap refuses it (the booking ended, gq unreachable), the hold falls back to the
+  shared key, so it never protects less than before. Clients: POST the ack **before** releasing
+  the booking; an ended pass gets `403`, and the hold then waits out the ack timeout.
+- **State:** `GET /upstream/<id>/comfyui-hold/status` (open, what it authenticated with:
+  `auth` = `pass` / `key` / `none`, awaiting ack, errors).
 
 `tests/sim/run.sh` checks all of this against the pinned llama-swap binary (the `Dockerfile`
 installs the v256 release by checksum, and the tests read the same pin), with fake

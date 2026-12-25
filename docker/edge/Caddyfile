@@ -6,7 +6,9 @@
 #   2. ComfyUI auth. llama-swap's `apiKeys` cover /upstream/* as well, so every caller needs
 #      `Authorization: Bearer <key>` -- which a browser cannot send on a navigation or a
 #      websocket handshake. The edge bridges that, in three cases:
-#        a. loopback (on the host, media-gateway later): the key is injected, no challenge;
+#        a. loopback (on the host, media-gateway later): the key is injected, no challenge --
+#           unless the request carries a gq booking pass (Bearer gqp_...), which is passed on so
+#           llama-swap can check the booking;
 #        b. a request that already carries `Bearer ...` (API clients, e.g. another project):
 #           passed straight through, so their own key is what authenticates them;
 #        c. anything else on the LAN -- i.e. a browser: HTTP Basic auth, and on success the
@@ -40,8 +42,11 @@
 		respond @drain_new_work "Draining for a deploy: no new work accepted, retry later" 503
 
 		# (a) ComfyUI from loopback: inject the key, no challenge. Must precede the catch-all.
+		# A gq booking pass (Bearer gqp_...) is not replaced: it falls through to the catch-all,
+		# so llama-swap checks the booking (as on the MinerU port below).
 		@comfyui_loopback {
 			remote_ip 127.0.0.1/32 ::1/128
+			not header_regexp Authorization ^Bearer\s+gqp_
 			path_regexp comfyui_lb ^/(upstream/[^/]*comfyui[^/]*|comfyui)(/|$)
 		}
 		reverse_proxy @comfyui_loopback {$EDGE_UPSTREAM:127.0.0.1:9293} {
