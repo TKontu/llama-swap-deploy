@@ -70,7 +70,7 @@ selectors:
 booking:
   url: http://127.0.0.1:19401/bookings
   mode: report
-  services: {mineru: mineru}
+  services: {mineru: mineru, comfyui: c2.comfyui, "comfyui.a2000": a4.comfyui}
   devices:
     "GPU-c0": {gb: 24, index: 1, models: ["c0.llm", "c0.other", "wholebox"]}
     "GPU-c2": {gb: 24, index: 0, models: ["c2.llm", "c2.other", "c2.comfyui", "wholebox"]}

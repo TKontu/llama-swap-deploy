@@ -846,6 +846,70 @@ def case_mineru_port_keeps_a_pass(sim, gq):
         check(st not in (401, 403), f"{h} was refused: {st} {body[:120]!r}")
 
 
+def reported(model):
+    """llama-swap's report-mode lines for requests to `model` that had no booking."""
+    with open(os.path.join(SIM, "llama-swap.log")) as f:
+        return [l for l in f if "request without a booking" in l and f"model={model} " in l]
+
+
+@with_gq
+def case_comfyui_keeps_a_pass(sim, gq):
+    """A ComfyUI client's gq pass reaches llama-swap, also from loopback (where the edge injects the
+    shared key for the browser UI), and the hold opens with that pass: llama-swap sees a booked
+    render, not an unbooked request. A pass the hold can no longer use falls back to the shared key,
+    so report mode keeps a render protected exactly as before."""
+    P = {"Authorization": "Bearer gqp_secret"}
+    b = booking("1", key="gqp_secret"); b["services"] = ["comfyui.a2000"]
+    keep = booking("2"); keep["services"] = ["comfyui.a2000"]     # keeps a4 loaded once "1" ends
+    gq.set(bookings=[b, keep])
+    st, body = http("POST", "/upstream/a4.comfyui/prompt?tag=W&secs=1",
+                    headers={"Authorization": "Bearer gqp_wrong"})
+    check(st == 403, f"a wrong pass from loopback was not checked: {st} {body[:120]!r}")
+
+    st, body = http("POST", "/upstream/a4.comfyui/prompt?tag=J&secs=3", headers={**P, "X-Hold-Ack": "1"})
+    check(st == 200, f"/prompt with a pass got {st}: {body[:200]!r}")
+    for _ in range(40):
+        st, body = http("GET", "/upstream/a4.comfyui/comfyui-hold/status", headers=P)
+        if st == 200 and json.loads(body).get("open"):
+            break
+        time.sleep(0.25)
+    check(json.loads(body).get("auth") == "pass", f"the hold did not open with the pass: {body!r}")
+    while json.loads(http("GET", "/upstream/a4.comfyui/job/J", headers=P)[1])["state"] != "done":
+        time.sleep(0.5)
+    check(http("POST", "/upstream/a4.comfyui/comfyui-hold/ack", headers=P)[0] == 200, "ack refused")
+    check(not reported("a4.comfyui"), f"a booked render was reported as unbooked: {reported('a4.comfyui')}")
+
+    # The pass ends; a job without one (the browser UI) still gets a hold, on the shared key.
+    gq.set(bookings=[keep])
+    st, body = sim.prompt("a4.comfyui", "K", 3)
+    check(st == 200, f"/prompt without a pass got {st} after the pass ended: {body[:200]!r}")
+    st, body = http("GET", "/upstream/a4.comfyui/comfyui-hold/status")
+    check(json.loads(body).get("open") and json.loads(body).get("auth") == "key",
+          f"the hold did not fall back to the shared key: {body!r}")
+    check(reported("a4.comfyui"), "report mode logged nothing for an unbooked job: this case proves nothing")
+    sim.wait_job("a4.comfyui", "K")
+    check(sim.at("a4.comfyui", "stopped") is None, "a render was interrupted")
+
+
+@with_gq
+def case_comfyui_release_waits_for_the_render(sim, gq):
+    """A booking ends while its render runs: llama-swap unloads ComfyUI only after the render, because
+    the hold (opened with the booking's pass) is a request in flight."""
+    P = {"Authorization": "Bearer gqp_secret"}
+    b = booking("1", key="gqp_secret"); b["services"] = ["comfyui.a2000"]
+    gq.set(bookings=[b])
+    st, body = http("POST", "/upstream/a4.comfyui/prompt?tag=R&secs=4", headers=P)
+    check(st == 200, f"/prompt with a pass got {st}: {body[:200]!r}")
+    time.sleep(1.5)
+    gq.set(bookings=[])
+    end = time.time() + 20
+    while not sim.at("a4.comfyui", "stopped"):
+        check(time.time() < end, "ComfyUI was not unloaded after its booking ended")
+        time.sleep(0.2)
+    done = sim.at("a4.comfyui", "job_end", "R")
+    check(before(done, sim.at("a4.comfyui", "stopped")), "the render was cut off by the release")
+
+
 def case_place_without_gq(sim):
     """gq is not running: free cards are used, nothing is evicted, card ids work as before."""
     sim.llm("llm", "a", 0).join()
@@ -892,6 +956,7 @@ CASES = [case_render_outlives_ttl, case_no_gap_at_submit, case_gateway_sequence,
          case_browser_basic_auth,
          case_mineru_health_does_not_load, case_mineru_sync_outlives_ttl,
          case_mineru_wholebox_coexists, case_mineru_async_polling, case_mineru_port_is_narrow, case_mineru_port_keeps_a_pass,
+         case_comfyui_keeps_a_pass, case_comfyui_release_waits_for_the_render,
          case_mineru_drain, case_place_uses_the_free_card, case_place_never_evicts_a_booked_model,
          case_place_avoids_direct_jobs, case_release_unloads_after_the_last_request,
          case_pass_works_as_api_key, case_place_without_gq, case_production_config_loads]
@@ -900,7 +965,8 @@ CASES = [case_render_outlives_ttl, case_no_gap_at_submit, case_gateway_sequence,
 KEY_CASES = {"case_api_key_lan", "case_api_key_browser_ui", "case_api_key_hold_still_opens",
              "case_browser_basic_auth", "case_mineru_health_does_not_load",
              "case_mineru_async_polling",
-             "case_mineru_port_is_narrow", "case_mineru_drain", "case_pass_works_as_api_key"}
+             "case_mineru_port_is_narrow", "case_mineru_drain", "case_pass_works_as_api_key",
+             "case_comfyui_keeps_a_pass", "case_comfyui_release_waits_for_the_render"}
 
 
 def main():

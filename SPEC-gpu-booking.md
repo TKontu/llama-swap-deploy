@@ -33,7 +33,12 @@ llama-swap decides **where**, and nothing runs or stays loaded without a booking
 - The pass must not be the booking id: `gq`'s `/state` shows ids to anyone on the network.
 - The shared key keeps working only for administration: status, metrics, the UI and deploys.
 - Pinned `c0.`/`c2.` names need a pass too. They are removed once no project uses them.
-- MinerU's port (`:8008`) has no key today, because the edge adds one. It must ask for the pass.
+- MinerU's port (`:8008`) has no key today, because the edge adds one. A client's pass goes through
+  unchanged (PR #60). Before enforcing, it must ask for the pass.
+- ComfyUI: a pass on `/upstream/*comfyui*` reaches llama-swap from the LAN and from loopback, and the
+  hold opens with the pass of the latest `/prompt`, falling back to the shared key. The browser UI
+  still logs in with the shared key and has no pass: under enforce it needs a standing booking
+  (see Open).
 - **Standing bookings** cover interactive tools that can't book each time (a chat UI, an agent). They
   are listed by name in `gq`, have low priority, and lose their card when a booking needs it.
 
@@ -178,3 +183,4 @@ PR #56 (selectors that only follow a loaded model) is replaced by this.
 - The llama-swap container can reach the `gq` broker.
 - Every client can set its API key per job, including MinerU's clients.
 - ComfyUI renders count as running work when a booking ends (the hold must delay the unload).
+  The hold is an ordinary in-flight request, and release waits for those (sim: `case_comfyui_release_waits_for_the_render`).

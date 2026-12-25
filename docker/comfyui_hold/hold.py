@@ -21,6 +21,10 @@ Guarantees:
   * Fails loudly. If the hold can't be opened, /prompt answers 503 and nothing is queued.
   * Bounded. A watchdog releases the hold when no progress event has been seen for `stall_s`,
     or after `max_s`, so a stuck job can't keep a shared card forever.
+  * Booked. A /prompt that came with a gq booking pass (`Authorization: Bearer gqp_...`, which
+    llama-swap has already checked) lends it to the hold: llama-swap then sees the render as
+    booked work. The latest pass is used, kept in memory only. If llama-swap refuses it (the
+    booking ended), the hold uses the shared key, so it is never weaker than without a pass.
 
 This module has no ComfyUI imports: the adapter (__init__.py) passes in callables, and the
 simulator in tests/sim runs this same code against a real llama-swap.
@@ -35,6 +39,7 @@ from aiohttp import web
 
 log = logging.getLogger("comfyui_hold")
 
+PASS_PREFIX = "gqp_"
 HOLD_PATH = "/comfyui-hold/hold"
 STATUS_PATH = "/comfyui-hold/status"
 ACK_PATH = "/comfyui-hold/ack"
@@ -55,6 +60,8 @@ class HoldManager:
         # llama-swap's apiKeys cover /upstream/* too, so the hold has to authenticate to open
         # itself. Empty means llama-swap has no keys configured; send no header at all then.
         self.headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self._pass = None            # the latest gq pass a /prompt came with (never logged)
+        self._auth = None            # what the open hold authenticated with: "pass" | "key" | "none"
         self.stall_s = stall_s
         self.max_s = max_s
         self.open_timeout_s = open_timeout_s
@@ -104,6 +111,32 @@ class HoldManager:
             self._error(msg)
             raise HoldError(msg)
 
+    def _credentials(self):
+        """(label, headers) to try in order: the latest gq pass, then the shared key."""
+        out = []
+        if self._pass:
+            out.append(("pass", {"Authorization": f"Bearer {self._pass}"}))
+        out.append(("key" if self.headers else "none", self.headers))
+        return out
+
+    async def _open_hold(self, session, token):
+        """GET the hold with the first credential llama-swap accepts; return the response."""
+        creds = self._credentials()
+        for i, (label, headers) in enumerate(creds):
+            resp = await session.get(self.url, params={"token": token}, headers=headers)
+            if resp.status == 200:
+                self._auth = label
+                return resp
+            text = (await resp.text())[:200]
+            resp.release()
+            # 401/403/503 are llama-swap refusing the credential (ended pass, gq down): try the
+            # next one. Anything else (409 stale token, ...) would fail the same way with it.
+            if i + 1 < len(creds) and resp.status in (401, 403, 503):
+                log.warning("hold: llama-swap refused the %s (HTTP %d); trying the %s",
+                            label, resp.status, creds[i + 1][0])
+                continue
+            raise HoldError(f"hold request returned HTTP {resp.status}: {text}")
+
     async def _client(self, token):
         """Hold one request open; reopen if it ends while work remains."""
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=None)
@@ -111,11 +144,7 @@ class HoldManager:
         while True:
             try:
                 async with aiohttp.ClientSession(timeout=timeout) as session:
-                    async with session.get(self.url, params={"token": token},
-                                           headers=self.headers) as resp:
-                        if resp.status != 200:
-                            raise HoldError(f"hold request returned HTTP {resp.status}: "
-                                            f"{(await resp.text())[:200]}")
+                    async with await self._open_hold(session, token) as resp:
                         async for _ in resp.content.iter_any():
                             pass
             except asyncio.CancelledError:
@@ -220,6 +249,10 @@ class HoldManager:
             if request.method != "POST" or request.path not in paths:
                 return await handler(request)
             self._submitting += 1
+            auth = request.headers.get("Authorization", "")
+            scheme, _, cred = auth.partition(" ")
+            if scheme.lower() == "bearer" and cred.strip().startswith(PASS_PREFIX):
+                self._pass = cred.strip()
             try:
                 try:
                     await self.ensure_open()
@@ -245,6 +278,7 @@ class HoldManager:
 
     def status(self):
         return {"open": self._open, "since": self._since, "url": self.url,
+                "auth": self._auth if self._open else None,
                 "tasks_remaining": self.tasks_remaining(), "awaiting_ack": self._awaiting_ack,
                 "last_release": self._last_reason,
                 "errors": self._errors, "last_error": self._last_error}
