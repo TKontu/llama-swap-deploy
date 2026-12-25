@@ -823,25 +823,40 @@ def case_release_unloads_after_the_last_request(sim, gq):
 
 @with_gq
 def case_pass_works_as_api_key(sim, gq):
+    """Passes are informative only: a valid one is logged under its booking; a wrong, ended or unrelated
+    one is logged with the reason and served like a request without a booking. Never for /api."""
     gq.set(bookings=[booking("1", "llm", key="gqp_secret")])
     check(status("llm", "gqp_secret") == 200, "the pass was refused")
-    check(status("other", "gqp_secret") == 403, "the pass worked for a model it does not cover")
-    check(status("llm", "gqp_wrong") == 403, "a wrong pass was accepted")
+    check(status("other", "gqp_secret") == 200, "a pass for another model was refused")
+    check(status("llm", "gqp_wrong") == 200, "a wrong pass was refused")
     check(http("POST", "/api/models/unload", {}, {"Authorization": "Bearer gqp_secret"})[0] == 401,
           "a pass worked for administration")
-    check(status("other", KEY) == 200, "report mode refused a request without a booking")
+    check(status("other", KEY) == 200, "a request without a booking was refused")
+    gq.set(bookings=[])
+
+    def logged(line):
+        return line in open(os.path.join(SIM, "llama-swap.log")).read()
+
+    for line in ("request under booking 1", 'reason="unknown pass"', 'reason="no pass"',
+                 'reason="booking 1 (project p) does not cover this model"'):
+        check(logged(line), f"not logged: {line}")
+    # A known pass keeps its booking until llama-swap has seen the release (its long poll may still
+    # be reconnecting after the start without gq), so ask until it has.
+    end = time.time() + 15
+    while not logged('reason="pass of ended booking 1 (project p)"'):
+        check(time.time() < end, "the ended booking's pass was not logged as such")
+        check(status("llm", "gqp_secret") == 200, "a pass that outlived its booking was refused")
+        time.sleep(0.2)
 
 
 @with_gq
 def case_mineru_port_keeps_a_pass(sim, gq):
-    """A client's gq pass reaches llama-swap through the MinerU port, so it can be checked; a client
-    without one still gets the shared key, as before."""
+    """A client's gq pass reaches llama-swap through the MinerU port, so it is logged under its
+    booking; a wrong one is served too; a client without one still gets the shared key, as before."""
     b = booking("1", key="gqp_secret"); b["services"] = ["mineru"]
     gq.set(bookings=[b])
-    st, body = mineru("GET", "/tasks/00000000-0000-0000-0000-000000000000",
-                      headers={"Authorization": "Bearer gqp_wrong"})
-    check(st == 403, f"a wrong pass was not checked: {st} {body[:120]!r}")
-    for h in ({"Authorization": "Bearer gqp_secret"}, {}, {"Authorization": "Bearer something"}):
+    for h in ({"Authorization": "Bearer gqp_secret"}, {"Authorization": "Bearer gqp_wrong"}, {},
+              {"Authorization": "Bearer something"}):
         st, body = mineru("GET", "/tasks/00000000-0000-0000-0000-000000000000", headers=h)
         check(st not in (401, 403), f"{h} was refused: {st} {body[:120]!r}")
 

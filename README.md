@@ -444,9 +444,14 @@ model is never unloaded for a plain-name request of someone else.
 
 - `c0.<model>` / `c2.<model>` still work, pin the card, and evict as before, also a booked model.
 - When the last booking of a model ends, llama-swap unloads it after its running requests finish.
-- Requests without a booking work, but are logged: `docker logs llama-swap 2>&1 | grep 'without a booking'`.
+- Bookings are informative only (operator ruling 2026-12-25): nothing is refused for want of one.
+  Send `$GQ_PASS` as the API key and the request is logged under its booking; any `gqp_...` key is
+  accepted on the model routes, also after the lease ended. Requests without a booking, or with an
+  unknown, ended or unrelated pass, are logged with the reason and served:
+  `docker logs llama-swap 2>&1 | grep 'booking:'`.
 - llama-swap reads the bookings from `GQ_BOOKINGS_URL` (stack variable). Without an answer there, plain
-  names use only empty cards and evict nothing.
+  names use only empty cards and evict nothing, and passes it does not know are logged as
+  `gq unreachable` and served. It never waits on a `gq` that just failed.
 
 This needs our patch on llama-swap: [`docker/llama-swap/`](./docker/llama-swap/README.md). The old
 `pairNN.*` and `x2extract.*` names were removed on 2026-09-20.

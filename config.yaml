@@ -1411,7 +1411,6 @@ selectors:
 
 booking:
   url: "${env.GQ_BOOKINGS_URL}"
-  mode: report   # enforce = refuse requests without a booking (SPEC-gpu-booking.md)
   services:
     mineru: "mineru"
     comfyui: "c2.comfyui"
