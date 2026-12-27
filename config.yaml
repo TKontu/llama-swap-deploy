@@ -49,6 +49,7 @@ models:
     cmd: |
       docker run --rm --name ${MODEL_ID}
       -v /models/hf-cache:/root/.cache/huggingface
+      -v /fast/vllm-cache:/root/.cache/vllm
       -p 127.0.0.1:${PORT}:8000
       --gpus '"device=GPU-a8c640ca-4d44-440b-5caf-28eca88ea7c1"'
       vllm/vllm-openai:v0.26.0
@@ -71,6 +72,7 @@ models:
     cmd: |
       docker run --rm --name ${MODEL_ID}
       -v /models/hf-cache:/root/.cache/huggingface
+      -v /fast/vllm-cache:/root/.cache/vllm
       -p 127.0.0.1:${PORT}:8000
       --gpus '"device=GPU-a8c640ca-4d44-440b-5caf-28eca88ea7c1"'
       vllm/vllm-openai:v0.26.0
@@ -89,6 +91,7 @@ models:
     cmd: |
       docker run --rm --name ${MODEL_ID}
       -v /models/hf-cache:/root/.cache/huggingface
+      -v /fast/vllm-cache:/root/.cache/vllm
       -p 127.0.0.1:${PORT}:8000
       --gpus '"device=GPU-a8c640ca-4d44-440b-5caf-28eca88ea7c1"'
       vllm/vllm-openai:v0.26.0
@@ -113,6 +116,7 @@ models:
     cmd: |
       docker run --rm --name ${MODEL_ID}
       -v /models/hf-cache:/root/.cache/huggingface
+      -v /fast/vllm-cache:/root/.cache/vllm
       -p 127.0.0.1:${PORT}:8000
       --gpus '"device=GPU-a8c640ca-4d44-440b-5caf-28eca88ea7c1"'
       vllm/vllm-openai:v0.26.0
@@ -137,6 +141,7 @@ models:
     cmd: |
       docker run --rm --name ${MODEL_ID}
       -v /models/hf-cache:/root/.cache/huggingface
+      -v /fast/vllm-cache:/root/.cache/vllm
       -p 127.0.0.1:${PORT}:8000
       --gpus '"device=GPU-a8c640ca-4d44-440b-5caf-28eca88ea7c1"'
       vllm/vllm-openai:v0.26.0
@@ -235,6 +240,7 @@ models:
     cmd: |
       docker run --rm --name ${MODEL_ID}
       -v /models/hf-cache:/root/.cache/huggingface
+      -v /fast/vllm-cache:/root/.cache/vllm
       -p 127.0.0.1:${PORT}:8000
       --gpus '"device=GPU-a8c640ca-4d44-440b-5caf-28eca88ea7c1"'
       vllm/vllm-openai:v0.26.0
@@ -509,6 +515,7 @@ models:
     cmd: |
       docker run --rm --name ${MODEL_ID}
       -v /models/hf-cache:/root/.cache/huggingface
+      -v /fast/vllm-cache:/root/.cache/vllm
       -p 127.0.0.1:${PORT}:8000
       --gpus '"device=GPU-094f1ca3-2155-7b04-b5aa-4abae3b5ffeb"'
       vllm/vllm-openai:v0.26.0
@@ -531,6 +538,7 @@ models:
     cmd: |
       docker run --rm --name ${MODEL_ID}
       -v /models/hf-cache:/root/.cache/huggingface
+      -v /fast/vllm-cache:/root/.cache/vllm
       -p 127.0.0.1:${PORT}:8000
       --gpus '"device=GPU-094f1ca3-2155-7b04-b5aa-4abae3b5ffeb"'
       vllm/vllm-openai:v0.26.0
@@ -549,6 +557,7 @@ models:
     cmd: |
       docker run --rm --name ${MODEL_ID}
       -v /models/hf-cache:/root/.cache/huggingface
+      -v /fast/vllm-cache:/root/.cache/vllm
       -p 127.0.0.1:${PORT}:8000
       --gpus '"device=GPU-094f1ca3-2155-7b04-b5aa-4abae3b5ffeb"'
       vllm/vllm-openai:v0.26.0
@@ -573,6 +582,7 @@ models:
     cmd: |
       docker run --rm --name ${MODEL_ID}
       -v /models/hf-cache:/root/.cache/huggingface
+      -v /fast/vllm-cache:/root/.cache/vllm
       -p 127.0.0.1:${PORT}:8000
       --gpus '"device=GPU-094f1ca3-2155-7b04-b5aa-4abae3b5ffeb"'
       vllm/vllm-openai:v0.26.0
@@ -597,6 +607,7 @@ models:
     cmd: |
       docker run --rm --name ${MODEL_ID}
       -v /models/hf-cache:/root/.cache/huggingface
+      -v /fast/vllm-cache:/root/.cache/vllm
       -p 127.0.0.1:${PORT}:8000
       --gpus '"device=GPU-094f1ca3-2155-7b04-b5aa-4abae3b5ffeb"'
       vllm/vllm-openai:v0.26.0
@@ -695,6 +706,7 @@ models:
     cmd: |
       docker run --rm --name ${MODEL_ID}
       -v /models/hf-cache:/root/.cache/huggingface
+      -v /fast/vllm-cache:/root/.cache/vllm
       -p 127.0.0.1:${PORT}:8000
       --gpus '"device=GPU-094f1ca3-2155-7b04-b5aa-4abae3b5ffeb"'
       vllm/vllm-openai:v0.26.0
@@ -969,6 +981,7 @@ models:
     cmd: |
       docker run --rm --name ${MODEL_ID}
       -v /models/hf-cache:/root/.cache/huggingface
+      -v /fast/vllm-cache:/root/.cache/vllm
       -p 127.0.0.1:${PORT}:8000
       --gpus '"device=GPU-a8c640ca-4d44-440b-5caf-28eca88ea7c1,GPU-094f1ca3-2155-7b04-b5aa-4abae3b5ffeb"'
       vllm/vllm-openai:v0.26.0
@@ -992,6 +1005,7 @@ models:
     cmd: |
       docker run --rm --name ${MODEL_ID}
       -v /models/hf-cache:/root/.cache/huggingface
+      -v /fast/vllm-cache:/root/.cache/vllm
       -p 127.0.0.1:${PORT}:8000
       --gpus '"device=GPU-a8c640ca-4d44-440b-5caf-28eca88ea7c1,GPU-094f1ca3-2155-7b04-b5aa-4abae3b5ffeb"'
       vllm/vllm-openai:v0.26.0

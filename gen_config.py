@@ -78,6 +78,10 @@ HYPERQWEN_IMAGE = "ghcr.io/syv-ai/hyperqwen:sha-ce9615c"
 # content-addressed. (host dir, container dir)
 HYPERQWEN_MODELS = ("/fast/hyperqwen/models", "/app/models")
 HYPERQWEN_CACHE = ("/fast/hyperqwen/cache", "/cache")
+# vLLM's torch.compile and kernel cache (2026-12-27). The containers run with --rm, so without this
+# every cold load compiled the model again. Kept per image tag is not needed: vLLM keys the cache by
+# its version, the model and the flags, and ignores entries that don't match.
+VLLM_CACHE = ("/fast/vllm-cache", "/root/.cache/vllm")
 # ComfyUI with the pinned icon-pipeline node packs (Dockerfile.comfyui).
 COMFYUI_IMAGE = "ghcr.io/tkontu/comfyui:latest"
 
@@ -959,6 +963,7 @@ def vllm_entry(model_id, repo, gpus, mml, seqs, eager, think_off, tp=1, util=UTI
         f"    cmd: |\n"
         f"      docker run --rm --name ${{MODEL_ID}}\n"
         f"      -v /models/hf-cache:/root/.cache/huggingface\n"
+        f"      -v {VLLM_CACHE[0]}:{VLLM_CACHE[1]}\n"
         f"      -p {LOOPBACK}:${{PORT}}:8000\n"
         f"      --gpus '\"device={gpus}\"'\n"
         f"      {IMAGE}\n"
