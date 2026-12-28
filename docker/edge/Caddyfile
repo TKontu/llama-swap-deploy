@@ -104,14 +104,19 @@
 		@mineru path_regexp mineru ^/(file_parse|tasks|tasks/[0-9A-Fa-f-]+|tasks/[0-9A-Fa-f-]+/result)$
 		handle @mineru {
 			rewrite * /upstream/mineru/{re.mineru.1}
-			# A client's gq booking pass (Bearer gqp_...) goes through, so llama-swap can check the
-			# booking. Anything else, or no header, gets the shared gateway key as before.
-			@pass header_regexp Authorization ^Bearer\s+gqp_
+			# Every request gets the shared gateway key. A client's gq booking pass (Bearer gqp_...)
+			# goes along in X-Gq-Pass, so llama-swap can check the booking; with its booking support
+			# off, or the booking service down, llama-swap ignores it and the key still works. Any
+			# X-Gq-Pass the client sent itself is dropped.
+			@pass header_regexp pass Authorization ^Bearer\s+(gqp_\S+)$
 			reverse_proxy @pass {$EDGE_UPSTREAM:127.0.0.1:9293} {
+				header_up Authorization "Bearer {$LLAMASWAP_API_KEY:}"
+				header_up X-Gq-Pass {re.pass.1}
 				flush_interval -1
 			}
 			reverse_proxy {$EDGE_UPSTREAM:127.0.0.1:9293} {
 				header_up Authorization "Bearer {$LLAMASWAP_API_KEY:}"
+				header_up -X-Gq-Pass
 				flush_interval -1
 			}
 		}

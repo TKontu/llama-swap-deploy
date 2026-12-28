@@ -75,14 +75,15 @@ selectors:
   "other": {strategy: place, targets: ["c0.other", "c2.other"]}
   "mineru": {strategy: place, targets: ["a2.mineru", "a4.mineru"]}
 booking:
+  enabled: true   # run.py turns it off for the GQ_OFF_CASES
   url: http://127.0.0.1:19401/bookings
   mode: report
   services: {mineru: mineru}
   devices:
     "GPU-c0": {gb: 24, index: 1, models: ["c0.llm", "c0.other", "wholebox"]}
     "GPU-c2": {gb: 24, index: 0, models: ["c2.llm", "c2.other", "c2.comfyui", "wholebox"]}
-    "GPU-a2": {gb: 12, index: 2, models: ["a2.mineru"], shared: {"a2.mineru": 6}}
-    "GPU-a4": {gb: 12, index: 4, models: ["a4.comfyui", "a4.mineru"], shared: {"a4.mineru": 6}}
+    "GPU-a2": {gb: 12, index: 2, models: ["a2.mineru"]}
+    "GPU-a4": {gb: 12, index: 4, models: ["a4.comfyui", "a4.mineru"]}
 routing:
   router:
     use: matrix

@@ -923,7 +923,9 @@ COMFYUI_LIMIT = 64
 #
 # One entry per A2000 MinerU may use, and clients ask for the plain name `mineru` (the edge does), so
 # llama-swap chooses the card when MinerU loads (booking_block, docker/llama-swap/README.md): the card
-# where it is loaded, else a free card without a gq lease, a2 before a4. The matrix allows only one
+# where it is loaded, else a free card without a gq lease, a2 before a4, else 503. Never next to a gq
+# lease: MinerU needs ~10.4 GiB (vLLM reserves ~9.2 GiB at --gpu-memory-utilization 0.8, parsing
+# ~1.2 GiB more), and a parse ran out of memory on 2026-12-28 with 1.2 GiB taken. The matrix allows only one
 # copy at a time, so polls of a background task always reach the copy that holds it.
 # a4 comes second because it is ComfyUI's card: MinerU there evicts an idle a4.comfyui, and a ComfyUI
 # request evicts MinerU as soon as no MinerU request is in flight -- between two polls of a /tasks
@@ -933,8 +935,15 @@ MINERU_IMAGE = "alexsuntop/mineru:3.1.0"
 MINERU_NAME = "mineru"       # the plain name; also hard-coded in docker/edge/Caddyfile
 MINERU_CARDS = [("a2", A2000_2, 2), ("a4", A2000_4, 4)]   # (label, uuid, nvidia-smi index), in order
 MINERU_IDS = [f"{label}.{MINERU_NAME}" for label, _, _ in MINERU_CARDS]
-MINERU_SHARE_GB = 6          # see booking_block
 MINERU_TTL = 900             # 15 min
+
+# llama-swap's calls to gq (`booking.enabled`, docker/llama-swap/README.md). On: plain names are placed
+# with gq's bookings and leases, passes work, requests without a booking are reported; if gq stops
+# answering, one request waits at most 2 s and later ones probe it for 200 ms; the last bookings are used
+# for 10 s more, then llama-swap acts as with this off until gq answers again. Off: no call to gq at all; plain names use only a loaded or free
+# card and evict nothing, and passes are not accepted (the edge's MinerU port still works). The
+# patch's default is off; the deployed stack runs with it on.
+GQ_BOOKING = True
 MINERU_LIMIT = 32            # MinerU runs 3 parses at once and queues the rest; polls count too
 
 
@@ -1270,9 +1279,9 @@ def booking_block(card_ids, wholebox_ids):
     """Plain model names and gq's bookings. Needs our patched llama-swap (docker/llama-swap/README.md).
 
     `devices` says which models use which card. A model must be listed on EVERY card it uses, or the
-    placement would treat that card as free. `shared` (GB) marks a model that may run next to small
-    direct jobs on its card; MinerU's 6 GB is an estimate (1.3 GB measured after a one-page PDF).
-    Placement uses such a card only when every other one is taken (docker/llama-swap/README.md).
+    placement would treat that card as free. No model is `shared`, so any direct gq job on a card keeps
+    every model off it (MinerU was shared at 6 GB until 2026-12-28, and ran out of memory).
+    `enabled` turns on the calls to gq (GQ_BOOKING).
     """
     cards = [(uuid, index, card_ids[label] + wholebox_ids)
              for (label, uuid), index in zip(CARDS, CARD_INDEX)]
@@ -1281,7 +1290,10 @@ def booking_block(card_ids, wholebox_ids):
             (MINERU_NAME, MINERU_IDS)]:
         out += [f'  "{name}":', "    strategy: place", "    targets:"]
         out += [f'      - "{t}"' for t in targets]
-    out += ["", "booking:", '  url: "${env.GQ_BOOKINGS_URL}"',
+    out += ["", "booking:", f"  enabled: {'true' if GQ_BOOKING else 'false'}   # GQ_BOOKING in gen_config.py"]
+    # Off needs no URL, and so no GQ_BOOKINGS_URL in the stack.
+    out += ['  url: "${env.GQ_BOOKINGS_URL}"'] if GQ_BOOKING else []
+    out += [
             "  mode: report   # enforce = refuse requests without a booking (SPEC-gpu-booking.md)",
             "  services:", '    mineru: "mineru"', '    comfyui: "c2.comfyui"',
             '    "comfyui.a2000": "a4.comfyui"', "  devices:"]
@@ -1295,9 +1307,6 @@ def booking_block(card_ids, wholebox_ids):
     for uuid, (index, models) in a2000.items():
         out += [f'    "{uuid}":', "      gb: 12", f"      index: {index}",
                 "      models: [" + ", ".join(f'"{m}"' for m in models) + "]"]
-        shared = [m for m in models if m in MINERU_IDS]
-        if shared:
-            out.append("      shared: {" + ", ".join(f'"{m}": {MINERU_SHARE_GB}' for m in shared) + "}")
     return out
 
 

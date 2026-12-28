@@ -117,9 +117,9 @@ For a plain name, in this order:
 4. otherwise 503 with `Retry-After`
 
 - Cards held by direct GPU jobs are skipped. `gq` names the card only for those jobs.
-- A model that may share its card (`shared`, MinerU) uses a card with a direct job, or with a booking of
-  another model, only after steps 1–3 found nothing: such a card ranks after every free card and after
-  every card with an idle model to evict (2026-12-28).
+- A free card with a booking of another model ranks after every other free card and every card with an
+  idle model to evict (2026-12-28). The patch can still let a `shared` model run next to small direct
+  jobs, ranked last too, but no model uses it: MinerU was shared until 2026-12-28 and ran out of memory.
 - For models, `gq` books "one 3090". It reads back from llama-swap which card was used.
 - Allowed cards are set per model in `gen_config.py`. GPU 3 is never allowed for MinerU while it is
   paused; TEI and Infinity stay there.
@@ -144,10 +144,17 @@ worth offering to the upstream project.
 - `gq` reads the card from the model id in `/running` (`c0.X`, `c2.X`, `a2.mineru`, `a4.mineru`). Plain names
   appear only in requests; a placed response names its model id in `X-Placed-Model`.
 
-## If `gq` is down
+## If `gq` is down, or turned off
 
-llama-swap keeps the last known bookings for 10 minutes. After that, passes it already knows stay
-valid, no model is evicted for another, and unknown passes get 503. Administration still works.
+`booking.enabled` (default off; on in the deployed config) turns llama-swap's calls to `gq` on. Off,
+llama-swap makes none: plain names use loaded or empty cards and evict nothing, passes are not keys,
+nothing is reported, refused or released.
+
+On, when `gq` stops answering (changed 2026-12-28, was 10 minutes): the first request that asks waits at
+most 2 s, later ones only probe for 200 ms until `gq` answers again. It keeps the last bookings for
+`booking.fallbackAfter` (10 s), then acts as if off, except that passes it already knows stay valid. An
+unknown pass as the key gets 503; an unknown pass next to the key (`X-Gq-Pass`, the edge's MinerU port)
+is ignored. Administration still works.
 
 ## Order of work
 

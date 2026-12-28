@@ -1445,6 +1445,7 @@ selectors:
       - "a4.mineru"
 
 booking:
+  enabled: true   # GQ_BOOKING in gen_config.py
   url: "${env.GQ_BOOKINGS_URL}"
   mode: report   # enforce = refuse requests without a booking (SPEC-gpu-booking.md)
   services:
@@ -1519,12 +1520,10 @@ booking:
       gb: 12
       index: 2
       models: ["a2.mineru"]
-      shared: {"a2.mineru": 6}
     "GPU-037627b2-a49d-77c6-4b97-dc914ce581e9":
       gb: 12
       index: 4
       models: ["a4.comfyui", "a4.mineru"]
-      shared: {"a4.mineru": 6}
 
 routing:
   router:

@@ -97,23 +97,27 @@ class Sim:
         self.proc = self.edge = self.gate = None
         self.results = {}
 
-    def start(self, api_key=""):
+    def start(self, api_key="", gq=True):
         """api_key: run llama-swap with `apiKeys: [key]` and give the edge the same key, as
-        production does once keys are enabled. Empty = no keys, llama-swap is default-allow."""
+        production does once keys are enabled. Empty = no keys, llama-swap is default-allow.
+        gq=False: `booking.enabled: false`, llama-swap never calls gq."""
         if os.path.exists(EVENTS):
             os.remove(EVENTS)
         subprocess.run(["rm", "-rf", STATE], check=True)
         os.makedirs(STATE)
         self.api_key = api_key
         config = "config.yaml"
-        if api_key:
-            # Same config, with apiKeys prepended. Kept generated rather than a second
-            # checked-in file so the two can never drift.
-            config = os.path.join(STATE, "config-apikey.yaml")
+        if api_key or not gq:
+            # Same config, with apiKeys prepended or gq turned off. Kept generated rather than a
+            # second checked-in file so the two can never drift.
+            config = os.path.join(STATE, "config-variant.yaml")
             with open(os.path.join(SIM, "config.yaml")) as f:
                 body = f.read()
+            if not gq:
+                check("  enabled: true" in body, "tests/sim/config.yaml lost booking.enabled")
+                body = body.replace("  enabled: true", "  enabled: false", 1)
             with open(config, "w") as f:
-                f.write(f"apiKeys:\n  - \"{api_key}\"\n" + body)
+                f.write((f"apiKeys:\n  - \"{api_key}\"\n" if api_key else "") + body)
         # The hold inherits this from llama-swap's environment, as production's bare
         # `docker run -e LLAMASWAP_API_KEY` does.
         env = dict(os.environ, SIM_EVENTS=EVENTS, LLAMASWAP_API_KEY=api_key)
@@ -717,6 +721,7 @@ class FakeGQ:
     def __init__(self):
         self.cond = threading.Condition()
         self.doc = {"version": 1, "bookings": [], "direct": [], "paused_gpus": [], "next_models": []}
+        self.hits = 0
         outer = self
 
         class Handler(httpserver.BaseHTTPRequestHandler):
@@ -726,6 +731,7 @@ class FakeGQ:
             def do_GET(self):
                 q = dict(p.split("=") for p in self.path.partition("?")[2].split("&") if p)
                 with outer.cond:
+                    outer.hits += 1
                     if "after" in q:
                         outer.cond.wait_for(lambda: str(outer.doc["version"]) != q["after"],
                                             min(float(q["timeout"]), 5))
@@ -903,6 +909,47 @@ def case_mineru_on_a4_finishes_before_comfyui(sim, gq):
     check(before(stop, sim.at("a4.comfyui", "started")), "ComfyUI started next to MinerU")
 
 
+@with_gq
+def case_mineru_never_next_to_a_lease(sim, gq):
+    """MinerU needs ~10.4 GiB: it never loads on a card where a gq lease holds memory, however little.
+    With both A2000s leased the parse gets 503 + Retry-After, and loads once a card is free."""
+    gq.set(direct=[{**A2_JOB, "gb": 1.2}, {**A2_JOB, "gpu": 4, "uuid": "GPU-a4", "gb": 1.2}])
+    conn = httpclient.HTTPConnection("127.0.0.1", MINERU_PORT, timeout=60, source_address=("127.0.0.2", 0))
+    conn.request("POST", "/file_parse", body=b"x")
+    r = conn.getresponse()
+    r.read()
+    check(r.status == 503 and r.getheader("Retry-After"), f"got {r.status}, expected 503 + Retry-After")
+    check(not [e for e in sim.events() if e["event"] == "started"], "MinerU loaded next to a lease")
+    gq.set(direct=[{**A2_JOB, "gb": 1.2}])
+    st, _, where = mineru("POST", "/file_parse", b"x", placed=True)
+    check(st == 200 and where == "a4.mineru", f"got {st} on {where} once a4 was free")
+
+
+@with_gq
+def case_gq_off(sim, gq):
+    """booking.enabled: false: no call to gq at all. Plain names still work (loaded or free card),
+    leases are not known, a pass is no key on :9292, and MinerU clients that send one still parse."""
+    gq.set(direct=[A2_JOB], bookings=[booking("1", "llm", key="gqp_secret")])
+    check(status("llm", KEY) == 200, "a plain name failed")
+    check(status("llm", "gqp_secret") == 401, "a pass worked as a key with gq off")
+    st, _, where = mineru("POST", "/file_parse", b"x", {"Authorization": "Bearer gqp_whatever"}, placed=True)
+    check(st == 200 and where == "a2.mineru", f"MinerU with a pass got {st} on {where}")
+    check(gq.hits == 0, f"llama-swap called gq {gq.hits} times")
+
+
+def case_gq_down_falls_back(sim):
+    """booking.enabled: true but nothing answers at gq's URL: requests are not held up, MinerU clients
+    with a pass still parse (the edge's key admits them), an unknown pass on :9292 gets 503."""
+    start = time.time()
+    st, body = mineru("POST", "/file_parse", b"x", {"Authorization": "Bearer gqp_whatever"})
+    check(st == 200, f"MinerU with a pass got {st}: {body[:120]!r}")
+    check(status("llm", KEY) == 200, "a plain name failed")
+    check(time.time() - start < 10, f"took {time.time() - start:.1f} s")
+    st, _ = http("POST", "/v1/chat/completions", {"model": "llm", "messages": []},
+                 {"Authorization": "Bearer gqp_unknown"})
+    check(st == 503, f"an unknown pass got {st}, expected 503")
+
+
 def case_place_without_gq(sim):
     """gq is not running: free cards are used, nothing is evicted, card ids work as before."""
     sim.llm("llm", "a", 0).join()
@@ -950,7 +997,8 @@ CASES = [case_render_outlives_ttl, case_no_gap_at_submit, case_gateway_sequence,
          case_mineru_health_does_not_load, case_mineru_sync_outlives_ttl,
          case_mineru_wholebox_coexists, case_mineru_async_polling, case_mineru_port_is_narrow, case_mineru_port_keeps_a_pass,
          case_mineru_drain, case_mineru_avoids_a_leased_card, case_mineru_one_copy_at_a_time,
-         case_mineru_on_a4_finishes_before_comfyui, case_place_uses_the_free_card, case_place_never_evicts_a_booked_model,
+         case_mineru_on_a4_finishes_before_comfyui, case_mineru_never_next_to_a_lease,
+         case_gq_off, case_gq_down_falls_back, case_place_uses_the_free_card, case_place_never_evicts_a_booked_model,
          case_place_avoids_direct_jobs, case_release_unloads_after_the_last_request,
          case_pass_works_as_api_key, case_place_without_gq, case_production_config_loads]
 
@@ -958,7 +1006,10 @@ CASES = [case_render_outlives_ttl, case_no_gap_at_submit, case_gateway_sequence,
 KEY_CASES = {"case_api_key_lan", "case_api_key_browser_ui", "case_api_key_hold_still_opens",
              "case_browser_basic_auth", "case_mineru_health_does_not_load",
              "case_mineru_async_polling",
-             "case_mineru_port_is_narrow", "case_mineru_drain", "case_pass_works_as_api_key"}
+             "case_mineru_port_is_narrow", "case_mineru_drain", "case_pass_works_as_api_key",
+             "case_gq_off", "case_gq_down_falls_back"}
+# Cases that run with booking.enabled: false.
+GQ_OFF_CASES = {"case_gq_off"}
 
 
 def main():
@@ -970,7 +1021,8 @@ def main():
             continue
         sim = Sim(binary, caddy)
         try:
-            sim.start(api_key=KEY if case.__name__ in KEY_CASES else "")
+            sim.start(api_key=KEY if case.__name__ in KEY_CASES else "",
+                      gq=case.__name__ not in GQ_OFF_CASES)
             case(sim)
             print(f"PASS {case.__name__}")
         except Exception as exc:  # AssertionError or plumbing failure

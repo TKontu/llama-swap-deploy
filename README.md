@@ -441,16 +441,29 @@ the card on every request, in this order:
 4. none: HTTP 503 with `Retry-After`
 
 Cards held by direct GPU jobs or paused in `gq` are skipped. Reserve the model with `gq` first: a booked
-model is never unloaded for a plain-name request of someone else. A model that may share its card with
-small direct jobs (`shared`, only MinerU) uses such a card, or the card of another model's booking, only
-when steps 1–3 find nothing else. The response header `X-Placed-Model` names the model id, and so the
-card, that served a plain-name request.
+model is never unloaded for a plain-name request of someone else. The free card of another model's
+booking comes after the other free and idle cards. The response header `X-Placed-Model` names the model
+id, and so the card, that served a plain-name request.
 
 - `c0.<model>` / `c2.<model>` still work, pin the card, and evict as before, also a booked model.
 - When the last booking of a model ends, llama-swap unloads it after its running requests finish.
 - Requests without a booking work, but are logged: `docker logs llama-swap 2>&1 | grep 'without a booking'`.
-- llama-swap reads the bookings from `GQ_BOOKINGS_URL` (stack variable). Without an answer there, plain
-  names use only empty cards and evict nothing.
+- llama-swap reads the bookings from `GQ_BOOKINGS_URL` (stack variable), with `booking.enabled: true`
+  (`GQ_BOOKING` in `gen_config.py`, on in the deployed config). See "Without gq" below.
+
+#### Without gq
+
+`GQ_BOOKING = False` in `gen_config.py` writes `booking.enabled: false`. llama-swap then makes no call to
+`gq`: plain names use only the card where the model is loaded or an empty one and evict nothing, leases
+and pauses are not known, a `gqp_` pass is not accepted as a key (401), and nothing is reported or
+refused. The edge's MinerU port still works for clients that send a pass. `GQ_BOOKINGS_URL` is then not
+needed. The patch's own default, without the line, is off.
+
+With it on and `gq` not answering, the first request that asks it waits at most 2 s; after that each
+cold start or unknown pass only probes it for 200 ms, until `gq` answers again. It keeps using the last bookings for
+`booking.fallbackAfter` seconds (10), then acts as with it off. Passes it already knows keep working;
+an unknown pass sent as the key gets 503 + `Retry-After`; an unknown pass next to the key (the MinerU
+port, `X-Gq-Pass`) is ignored.
 
 This needs our patch on llama-swap: [`docker/llama-swap/`](./docker/llama-swap/README.md). The old
 `pairNN.*` and `x2extract.*` names were removed on 2026-09-20.
@@ -984,8 +997,11 @@ MinerU loads (as under "Plain model names"):
 2. GPU 2 (`a2.mineru`), then GPU 4 (`a4.mineru`), if free: no `gq` lease, no pause, no booking of
    another model on it, nothing loaded;
 3. GPU 4 with an idle, unbooked `a4.comfyui`, which MinerU then evicts;
-4. a card where a `gq` lease holds memory, only if MinerU's 6 GB still fits next to it;
-5. otherwise 503 with `Retry-After`.
+4. otherwise 503 with `Retry-After`.
+
+**Never next to a `gq` lease**, however small: MinerU needs ~10.4 GiB (vLLM reserves ~9.2 GiB at
+`--gpu-memory-utilization 0.8`, parsing ~1.2 GiB more), and a parse ran out of memory on 2026-12-28 with
+1.2 GiB taken by another job. With `gq` off or down, leases are not known (README → "Without gq").
 
 Only one copy runs at a time (the matrix has no set with both), so every poll of a background task
 reaches the copy that holds it. Each response carries `X-Placed-Model: a2.mineru` or `a4.mineru`, and
@@ -995,7 +1011,9 @@ reaches the copy that holds it. Each response carries `X-Placed-Model: a2.mineru
 requests, then evicts MinerU. `/file_parse` is therefore safe, but a `/tasks` job is lost if a render
 starts between two polls. Use `/file_parse` where you can.
 
-Clients use the **edge's MinerU port**, which speaks MinerU's own API and needs no key:
+Clients use the **edge's MinerU port**, which speaks MinerU's own API and needs no key. A client may send
+its `gq` pass as `Authorization: Bearer gqp_…`: the edge forwards it as `X-Gq-Pass` next to the shared key,
+so llama-swap checks it (a wrong one gets 403) while `gq` answers, and ignores it otherwise:
 
 | Path | Behaviour |
 |---|---|
