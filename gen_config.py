@@ -36,8 +36,8 @@ CARD_INDEX = [1, 0]   # their nvidia-smi indices, as gq numbers them
 # The one spare RTX A2000 (12 GB), released for ComfyUI on 2026-09-27; labelled after its
 # nvidia-smi index at the time, like c0/c2.
 A2000_4 = "GPU-037627b2-a49d-77c6-4b97-dc914ce581e9"   # A2000 "a4"
-# MinerU's card, under llama-swap since 2026-12-13 for MinerU ONLY. The last A2000 (690062e6: TEI +
-# Infinity) still belongs to other workloads and must never appear here.
+# MinerU's first card, under llama-swap since 2026-12-13 for MinerU ONLY. The last A2000 (690062e6:
+# TEI + Infinity) still belongs to other workloads and must never appear here.
 A2000_2 = "GPU-689f1c3c-d1f7-f348-29d3-90c12a0b5d43"   # A2000 "a2"
 IMAGE = "vllm/vllm-openai:v0.26.0"
 BONSAI = "ghcr.io/tkontu/bonsai-llama:latest"
@@ -920,11 +920,30 @@ COMFYUI_LIMIT = 64
 #   * POST /tasks answers 202 at once and parses in the background, which llama-swap cannot see.
 #     Every status poll restarts the TTL, so a client that polls is safe. One that submits and stays
 #     away for MINERU_TTL loses the job, and its result, which lives in the container.
-# That is also why there is no a4.mineru: a4 is shared with ComfyUI, whose jobs would evict MinerU
-# between two polls. On a2 nothing competes with it.
+#
+# One entry per A2000 MinerU may use, and clients ask for the plain name `mineru` (the edge does), so
+# llama-swap chooses the card when MinerU loads (booking_block, docker/llama-swap/README.md): the card
+# where it is loaded, else a free card without a gq lease, a2 before a4, else 503. Never next to a gq
+# lease: MinerU needs ~10.4 GiB (vLLM reserves ~9.2 GiB at --gpu-memory-utilization 0.8, parsing
+# ~1.2 GiB more), and a parse ran out of memory on 2026-12-28 with 1.2 GiB taken. The matrix allows only one
+# copy at a time, so polls of a background task always reach the copy that holds it.
+# a4 comes second because it is ComfyUI's card: MinerU there evicts an idle a4.comfyui, and a ComfyUI
+# request evicts MinerU as soon as no MinerU request is in flight -- between two polls of a /tasks
+# job, which is then lost. /file_parse is safe. On a2 nothing competes with it.
+# GPU 3 (A2000_3, TEI + Infinity, ~5.3 GB used, paused in gq for heat) is left out on purpose.
 MINERU_IMAGE = "alexsuntop/mineru:3.1.0"
-MINERU_ID = "a2.mineru"      # also hard-coded in docker/edge/Caddyfile
+MINERU_NAME = "mineru"       # the plain name; also hard-coded in docker/edge/Caddyfile
+MINERU_CARDS = [("a2", A2000_2, 2), ("a4", A2000_4, 4)]   # (label, uuid, nvidia-smi index), in order
+MINERU_IDS = [f"{label}.{MINERU_NAME}" for label, _, _ in MINERU_CARDS]
 MINERU_TTL = 900             # 15 min
+
+# llama-swap's calls to gq (`booking.enabled`, docker/llama-swap/README.md). On: plain names are placed
+# with gq's bookings and leases, passes work, requests without a booking are reported; if gq stops
+# answering, one request waits at most 2 s and later ones probe it for 200 ms; the last bookings are used
+# for 10 s more, then llama-swap acts as with this off until gq answers again. Off: no call to gq at all; plain names use only a loaded or free
+# card and evict nothing, and passes are not accepted (the edge's MinerU port still works). The
+# patch's default is off; the deployed stack runs with it on.
+GQ_BOOKING = True
 MINERU_LIMIT = 32            # MinerU runs 3 parses at once and queues the rest; polls count too
 
 
@@ -1228,16 +1247,16 @@ def comfyui_entry(model_id, gpus, manager):
     )
 
 
-def mineru_entry():
+def mineru_entry(model_id, gpus):
     # Not an OpenAI server: clients reach it through the edge's MinerU port, which maps MinerU's own
-    # paths onto /upstream/a2.mineru/ (docker/edge/Caddyfile). /health answers before the parse
+    # paths onto /upstream/mineru/ (docker/edge/Caddyfile). /health answers before the parse
     # models are loaded; the first parse loads them.
     # No --pull=always: the tag is a fixed version and the image is ~18 GB compressed.
     return (
-        f'  "{MINERU_ID}":\n'
+        f'  "{model_id}":\n'
         f"    cmd: |\n"
         f"      docker run --rm --name ${{MODEL_ID}}\n"
-        f"      --gpus '\"device={A2000_2}\"'\n"
+        f"      --gpus '\"device={gpus}\"'\n"
         f"      --ipc host\n"
         f"      --ulimit memlock=-1 --ulimit stack=67108864\n"
         f"      -e MINERU_MODEL_SOURCE=local\n"
@@ -1260,27 +1279,34 @@ def booking_block(card_ids, wholebox_ids):
     """Plain model names and gq's bookings. Needs our patched llama-swap (docker/llama-swap/README.md).
 
     `devices` says which models use which card. A model must be listed on EVERY card it uses, or the
-    placement would treat that card as free. `shared` (GB) marks a model that may run next to small
-    direct jobs on its card; MinerU's 6 GB is an estimate (1.3 GB measured after a one-page PDF).
+    placement would treat that card as free. No model is `shared`, so any direct gq job on a card keeps
+    every model off it (MinerU was shared at 6 GB until 2026-12-28, and ran out of memory).
+    `enabled` turns on the calls to gq (GQ_BOOKING).
     """
     cards = [(uuid, index, card_ids[label] + wholebox_ids)
              for (label, uuid), index in zip(CARDS, CARD_INDEX)]
     out = ["", "selectors:"]
     for name, targets in [(s["tok"], [f"{label}.{s['tok']}" for label, _ in CARDS]) for s in POOL] + [
-            ("mineru", [MINERU_ID])]:
+            (MINERU_NAME, MINERU_IDS)]:
         out += [f'  "{name}":', "    strategy: place", "    targets:"]
         out += [f'      - "{t}"' for t in targets]
-    out += ["", "booking:", '  url: "${env.GQ_BOOKINGS_URL}"',
+    out += ["", "booking:", f"  enabled: {'true' if GQ_BOOKING else 'false'}   # GQ_BOOKING in gen_config.py"]
+    # Off needs no URL, and so no GQ_BOOKINGS_URL in the stack.
+    out += ['  url: "${env.GQ_BOOKINGS_URL}"'] if GQ_BOOKING else []
+    out += [
             "  mode: report   # enforce = refuse requests without a booking (SPEC-gpu-booking.md)",
             "  services:", '    mineru: "mineru"', '    comfyui: "c2.comfyui"',
             '    "comfyui.a2000": "a4.comfyui"', "  devices:"]
     for uuid, index, models in cards:
         out += [f'    "{uuid}":', "      gb: 24", f"      index: {index}", "      models:"]
         out += [f'        - "{m}"' for m in models]
-    for uuid, index, model, share in ((A2000_2, 2, MINERU_ID, 6), (A2000_4, 4, "a4.comfyui", None)):
-        out += [f'    "{uuid}":', "      gb: 12", f"      index: {index}", f'      models: ["{model}"]']
-        if share:
-            out.append(f'      shared: {{"{model}": {share}}}')
+    a2000 = {uuid: (index, []) for _, uuid, index in MINERU_CARDS}
+    a2000.setdefault(A2000_4, (4, []))[1].append("a4.comfyui")
+    for (_, uuid, _), model_id in zip(MINERU_CARDS, MINERU_IDS):
+        a2000[uuid][1].append(model_id)
+    for uuid, (index, models) in a2000.items():
+        out += [f'    "{uuid}":', "      gb: 12", f"      index: {index}",
+                "      models: [" + ", ".join(f'"{m}"' for m in models) + "]"]
     return out
 
 
@@ -1370,21 +1396,31 @@ def main():
         # c2 joins that card's alternatives; a4 is a slot of its own.
         (card_ids[spec["label"]] if spec["label"] in card_ids else a4_ids).append(model_id)
 
-    out.append("  # ===== MinerU (PDF parsing, own A2000; reached via the edge — see MINERU_ID) =====")
-    out.append(mineru_entry())
-    # A slot of its own on a2, alongside everything else.
-    own_slot_ids = a4_ids + [MINERU_ID]
+    out.append("  # ===== MinerU (PDF parsing, one entry per A2000 it may use; reached via the edge — see MINERU_NAME) =====")
+    for (_, uuid, _), model_id in zip(MINERU_CARDS, MINERU_IDS):
+        out.append(mineru_entry(model_id, uuid))
 
     out.extend(booking_block(card_ids, wholebox_ids))
 
-    # `cards`: any card-0 model AND any card-2 model AND the A2000 models. Subsets are implied,
+    # The A2000 models: ComfyUI on a4, and MinerU on one card at a time. Each MinerU entry gives one
+    # combination: that entry, plus every A2000 model that is not on its card (a2.mineru: also
+    # a4.comfyui; a4.mineru: alone, as it shares a4 with ComfyUI).
+    mineru_uuid = {model_id: uuid for (_, uuid, _), model_id in zip(MINERU_CARDS, MINERU_IDS)}
+    comfyui_uuid = {f"{spec['label']}.comfyui": spec["gpus"] for spec in COMFYUI}
+    a2000_combos = [(m, [cid for cid in a4_ids if comfyui_uuid[cid] != mineru_uuid[m]] + [m])
+                    for m in MINERU_IDS]
+
+    # `cards`: any card-0 model AND any card-2 model AND one A2000 combination. Subsets are implied,
     # so any one card alone is allowed too.
-    # `wholebox`: each model that owns both 3090s, alongside the A2000 models. Without this set
+    # `wholebox`: each model that owns both 3090s, alongside one A2000 combination. Without this set
     # they would be in no set, which llama-swap reads as "run alone", so they would clear the
     # A2000s too. Because each wholebox set holds exactly one of them, they still exclude each
     # other and every c0/c2 model.
-    # No evict_costs: the slots are disjoint, so for any request there is exactly one cheapest
-    # eviction and costs could never change the outcome.
+    # One `cards` and one `wholebox` set per combination; the first keeps the old names, the others
+    # get the MinerU card as a suffix. No two MinerU entries share a set, so one copy runs at a time.
+    # No evict_costs: the slots are disjoint, and a4.mineru never runs with the models of the other
+    # combinations, so for any request there is exactly one cheapest eviction and costs could never
+    # change the outcome.
     out.append("")
     out.append("routing:")
     out.append("  router:")
@@ -1392,17 +1428,19 @@ def main():
     out.append("    settings:")
     out.append("      matrix:")
     out.append("        sets:")
-    out.append("          cards: >-")
-    for n, (label, _) in enumerate(CARDS):
-        out.append(f"            {'& ' if n else ''}({' | '.join(card_ids[label][:1])}")
-        out.extend(f"              | {mid}" for mid in card_ids[label][1:])
+    for n, (mineru_id, own_slot_ids) in enumerate(a2000_combos):
+        suffix = "" if n == 0 else "_" + mineru_id.split(".")[0]
+        out.append(f"          cards{suffix}: >-")
+        for k, (label, _) in enumerate(CARDS):
+            out.append(f"            {'& ' if k else ''}({' | '.join(card_ids[label][:1])}")
+            out.extend(f"              | {mid}" for mid in card_ids[label][1:])
+            out.append("            )")
+        out.extend(f"            & {mid}" for mid in own_slot_ids)
+        out.append(f"          wholebox{suffix}: >-")
+        out.append(f"            ({wholebox_ids[0]}")
+        out.extend(f"              | {mid}" for mid in wholebox_ids[1:])
         out.append("            )")
-    out.extend(f"            & {mid}" for mid in own_slot_ids)
-    out.append("          wholebox: >-")
-    out.append(f"            ({wholebox_ids[0]}")
-    out.extend(f"              | {mid}" for mid in wholebox_ids[1:])
-    out.append("            )")
-    out.extend(f"            & {mid}" for mid in own_slot_ids)
+        out.extend(f"            & {mid}" for mid in own_slot_ids)
 
     print("\n".join(out))
 

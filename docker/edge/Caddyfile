@@ -72,7 +72,10 @@
 }
 
 # MinerU on its own port, speaking MinerU's own API. It maps exactly the endpoints below onto
-# llama-swap's /upstream/a2.mineru/, so clients keep a plain base URL, and:
+# llama-swap's /upstream/mineru/, so clients keep a plain base URL, and:
+#   * `mineru` is a plain name: llama-swap chooses the A2000 when MinerU loads (a2.mineru or
+#     a4.mineru, see gen_config.py -> MINERU_CARDS) and sends every later request, task polls
+#     included, to the copy that is loaded. The X-Placed-Model response header names it;
 #   * the key is injected: the clients send none, and the port grants parsing and nothing else (the
 #     upstream path is built from the match, never from the raw request path);
 #   * /health answers for the GATEWAY. Sent to MinerU it would load the model, and a client that
@@ -100,15 +103,20 @@
 
 		@mineru path_regexp mineru ^/(file_parse|tasks|tasks/[0-9A-Fa-f-]+|tasks/[0-9A-Fa-f-]+/result)$
 		handle @mineru {
-			rewrite * /upstream/a2.mineru/{re.mineru.1}
-			# A client's gq booking pass (Bearer gqp_...) goes through, so llama-swap can check the
-			# booking. Anything else, or no header, gets the shared gateway key as before.
-			@pass header_regexp Authorization ^Bearer\s+gqp_
+			rewrite * /upstream/mineru/{re.mineru.1}
+			# Every request gets the shared gateway key. A client's gq booking pass (Bearer gqp_...)
+			# goes along in X-Gq-Pass, so llama-swap can check the booking; with its booking support
+			# off, or the booking service down, llama-swap ignores it and the key still works. Any
+			# X-Gq-Pass the client sent itself is dropped.
+			@pass header_regexp pass Authorization ^Bearer\s+(gqp_\S+)$
 			reverse_proxy @pass {$EDGE_UPSTREAM:127.0.0.1:9293} {
+				header_up Authorization "Bearer {$LLAMASWAP_API_KEY:}"
+				header_up X-Gq-Pass {re.pass.1}
 				flush_interval -1
 			}
 			reverse_proxy {$EDGE_UPSTREAM:127.0.0.1:9293} {
 				header_up Authorization "Bearer {$LLAMASWAP_API_KEY:}"
+				header_up -X-Gq-Pass
 				flush_interval -1
 			}
 		}

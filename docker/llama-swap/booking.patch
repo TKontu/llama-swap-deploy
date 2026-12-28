@@ -14,10 +14,10 @@ index e97d8d5..a335b2d 100644
                      },
 diff --git a/internal/config/booking.go b/internal/config/booking.go
 new file mode 100644
-index 0000000..423ca93
+index 0000000..b22ba08
 --- /dev/null
 +++ b/internal/config/booking.go
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,103 @@
 +package config
 +
 +import (
@@ -36,8 +36,19 @@ index 0000000..423ca93
 +// says who may use which model; llama-swap chooses the device (selector strategy
 +// "place") and unloads a model when its last booking ends.
 +type BookingConfig struct {
-+	// URL of the bookings document, e.g. http://127.0.0.1:8800/bookings
++	// Enabled turns on the calls to the booking service (default off). Off, no
++	// call is made: "place" selectors use the device where the model is loaded or
++	// a free one and evict nothing, passes are not accepted, and nothing is
++	// reported, refused or released.
++	Enabled bool `yaml:"enabled" json:"enabled"`
++	// URL of the bookings document, e.g. http://127.0.0.1:8800/bookings. Needed
++	// when Enabled.
 +	URL string `yaml:"url" json:"url"`
++	// FallbackAfter is how many seconds the last bookings are still used once the
++	// booking service stops answering (default 10). After that llama-swap acts as
++	// with Enabled off, except that passes it already knows keep working, until
++	// the service answers again.
++	FallbackAfter int `yaml:"fallbackAfter" json:"fallbackAfter"`
 +	// Mode is "report" (default: log requests without a booking) or "enforce"
 +	// (refuse them).
 +	Mode string `yaml:"mode" json:"mode"`
@@ -66,8 +77,14 @@ index 0000000..423ca93
 +		}
 +		return nil
 +	}
-+	if u, err := url.Parse(b.URL); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
++	if u, err := url.Parse(b.URL); b.Enabled && (err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https")) {
 +		return fmt.Errorf("booking.url must be an http(s) URL")
++	}
++	switch {
++	case b.FallbackAfter == 0:
++		b.FallbackAfter = 10
++	case b.FallbackAfter < 0:
++		return fmt.Errorf("booking.fallbackAfter must not be negative")
 +	}
 +	switch b.Mode {
 +	case "":
@@ -176,10 +193,10 @@ index b344ed2..cb3eb2e 100644
  		s.peer.ServeHTTP(w, r)
 diff --git a/internal/server/booking.go b/internal/server/booking.go
 new file mode 100644
-index 0000000..1ebd3ee
+index 0000000..06aa108
 --- /dev/null
 +++ b/internal/server/booking.go
-@@ -0,0 +1,622 @@
+@@ -0,0 +1,743 @@
 +package server
 +
 +import (
@@ -203,12 +220,12 @@ index 0000000..1ebd3ee
 +)
 +
 +const (
-+	passPrefix = "gqp_"
-+	// bookingGrace is how long the last known bookings are trusted when the
-+	// booking service does not answer.
-+	bookingGrace      = 10 * time.Minute
-+	bookingPollWait   = 30 * time.Second
-+	bookingFreshWait  = 2 * time.Second
++	passPrefix       = "gqp_"
++	bookingPollWait  = 30 * time.Second
++	bookingFreshWait = 2 * time.Second
++	// bookingProbeWait is the timeout while the service is known to be down, so
++	// that requests notice at once when it is back but don't wait long for it.
++	bookingProbeWait  = 200 * time.Millisecond
 +	bookingRetryAfter = "30"
 +)
 +
@@ -250,11 +267,14 @@ index 0000000..1ebd3ee
 +	mu        sync.Mutex
 +	doc       *bookingsDoc
 +	fetchedAt time.Time
-+	active    map[string]int       // requests being served, by model ID
-+	reserved  map[string]int       // requests that chose this target and are not done
-+	lastUsed  map[string]time.Time // end of the last request
-+	releasing map[string]bool
-+	reported  map[string]time.Time
++	// failingSince is when the booking service stopped answering; zero while it answers.
++	failingSince time.Time
++	fallback     time.Duration
++	active       map[string]int       // requests being served, by model ID
++	reserved     map[string]int       // requests that chose this target and are not done
++	lastUsed     map[string]time.Time // end of the last request
++	releasing    map[string]bool
++	reported     map[string]time.Time
 +
 +	releaseEvery time.Duration
 +}
@@ -268,17 +288,39 @@ index 0000000..1ebd3ee
 +		active: map[string]int{}, reserved: map[string]int{}, lastUsed: map[string]time.Time{},
 +		releasing: map[string]bool{}, reported: map[string]time.Time{},
 +		releaseEvery: 2 * time.Second,
++		fallback:     time.Duration(s.cfg.Booking.FallbackAfter) * time.Second,
 +	}
 +}
 +
 +// --- bookings document ---------------------------------------------------------
 +
-+func (b *bookingManager) fetch(ctx context.Context, after *int64, wait time.Duration) error {
++func (b *bookingManager) fetch(ctx context.Context, after *int64, wait time.Duration) (err error) {
++	if !b.cfg.Enabled {
++		return errors.New("the booking service is off")
++	}
++	caller := ctx
++	defer func() {
++		// A caller that gave up is no sign that the service is down.
++		if err != nil && caller.Err() != nil {
++			return
++		}
++		b.mu.Lock()
++		defer b.mu.Unlock()
++		switch {
++		case err == nil:
++			b.failingSince = time.Time{}
++		case b.failingSince.IsZero():
++			b.failingSince = time.Now()
++		}
++	}()
 +	u, err := url.Parse(b.cfg.URL)
 +	if err != nil {
 +		return err
 +	}
 +	timeout := bookingFreshWait
++	if after == nil && wait > 0 {
++		timeout = wait
++	}
 +	if after != nil {
 +		q := u.Query()
 +		q.Set("after", fmt.Sprint(*after))
@@ -355,7 +397,7 @@ index 0000000..1ebd3ee
 +		if (err != nil) != failing {
 +			failing = err != nil
 +			if failing {
-+				b.s.proxylog.Warnf("booking: %v; using the last known bookings for %v", err, bookingGrace)
++				b.s.proxylog.Warnf("booking: %v; using the last known bookings for %v, then acting as without bookings", err, b.fallback)
 +			} else {
 +				b.s.proxylog.Infof("booking: connected to the booking service")
 +			}
@@ -363,7 +405,7 @@ index 0000000..1ebd3ee
 +		// Also without an error: never spin if the service ignores `timeout`.
 +		pause := 200 * time.Millisecond
 +		if err != nil {
-+			pause = 5 * time.Second
++			pause = 2 * time.Second
 +		}
 +		select {
 +		case <-ctx.Done():
@@ -372,12 +414,43 @@ index 0000000..1ebd3ee
 +	}
 +}
 +
-+// current returns the document while it can be trusted, else nil. Callers hold mu.
++// current returns the document while it can be trusted, else nil: llama-swap then
++// behaves as with the booking service off. Callers hold mu.
 +func (b *bookingManager) current() *bookingsDoc {
-+	if b.doc == nil || time.Since(b.fetchedAt) > bookingPollWait+bookingGrace {
++	switch {
++	case b.doc == nil || !b.cfg.Enabled:
++		return nil
++	case !b.failingSince.IsZero() && time.Since(b.failingSince) > b.fallback:
++		return nil
++	// A long poll that hangs without failing: it gives up after bookingPollWait+10s.
++	case time.Since(b.fetchedAt) > bookingPollWait+10*time.Second+b.fallback:
 +		return nil
 +	}
 +	return b.doc
++}
++
++// answering reports whether the last call to the booking service succeeded.
++// Callers hold mu.
++func (b *bookingManager) answering() bool {
++	return b.cfg.Enabled && b.failingSince.IsZero()
++}
++
++// quickWait is the timeout of a fetch in a request: short while the service is
++// known to be down, so that it does not hold up every request.
++func (b *bookingManager) quickWait() time.Duration {
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	if b.answering() {
++		return bookingFreshWait
++	}
++	return bookingProbeWait
++}
++
++// trusted is current() != nil, for callers that do not hold mu.
++func (b *bookingManager) trusted() bool {
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	return b.current() != nil
 +}
 +
 +// --- what a booking covers -----------------------------------------------------
@@ -452,7 +525,7 @@ index 0000000..1ebd3ee
 +		return k, nil
 +	}
 +	// The grant may be newer than our copy.
-+	err := b.fetch(ctx, nil, 0)
++	err := b.fetch(ctx, nil, b.quickWait())
 +	k, ok, _ := find()
 +	switch {
 +	case ok:
@@ -545,6 +618,30 @@ index 0000000..1ebd3ee
 +	return false
 +}
 +
++// contested reports whether a direct job, or a booking of another model, has a
++// claim on a device of modelID. blocked lets a shared model run there anyway, if
++// it fits; place uses such a device only when no uncontested one is left.
++// Callers hold mu.
++func (b *bookingManager) contested(doc *bookingsDoc, modelID string) bool {
++	if doc == nil {
++		return false
++	}
++	for _, uuid := range b.devicesOf(modelID) {
++		d := b.cfg.Devices[uuid]
++		for _, j := range doc.Direct {
++			if j.UUID == uuid || (j.UUID == "" && j.GPU == d.Index) {
++				return true
++			}
++		}
++		for _, other := range d.Models {
++			if other != modelID && b.bookedIn(doc, other) {
++				return true
++			}
++		}
++	}
++	return false
++}
++
 +// place chooses the model ID that serves a request for one of targets, and
 +// reserves it until done is called.
 +func (b *bookingManager) place(ctx context.Context, targets []string) (target string, done func(), err error) {
@@ -557,7 +654,7 @@ index 0000000..1ebd3ee
 +
 +	// A cold start needs the bookings of this moment, not a cached copy: a card
 +	// may just have been given to a direct job.
-+	_ = b.fetch(ctx, nil, 0)
++	_ = b.fetch(ctx, nil, b.quickWait())
 +
 +	b.mu.Lock()
 +	defer b.mu.Unlock()
@@ -567,7 +664,10 @@ index 0000000..1ebd3ee
 +	}
 +	doc := b.current()
 +
-+	best, bestIdle := "", time.Duration(-1)
++	// In order: a free device, then one whose model is idle and can be evicted.
++	// A device that a direct job or another booking has a claim on comes after
++	// both (contested), each step in the order of targets.
++	best, bestRank, bestIdle := "", 0, time.Duration(-1)
 +	for _, t := range targets {
 +		if b.blocked(doc, t) {
 +			continue
@@ -591,11 +691,21 @@ index 0000000..1ebd3ee
 +				occupied, evictable = true, false
 +			}
 +		}
-+		if !occupied {
++		if occupied && !evictable {
++			continue
++		}
++		rank := 0
++		if occupied {
++			rank = 1
++		}
++		if b.contested(doc, t) {
++			rank += 2
++		}
++		if rank == 0 {
 +			return t, b.reserve(t), nil
 +		}
-+		if evictable && idle > bestIdle {
-+			best, bestIdle = t, idle
++		if best == "" || rank < bestRank || (rank == bestRank && idle > bestIdle) {
++			best, bestRank, bestIdle = t, rank, idle
 +		}
 +	}
 +	if best == "" {
@@ -699,18 +809,42 @@ index 0000000..1ebd3ee
 +	return best
 +}
 +
++// passHeader carries a pass next to an API key. A gateway that authenticates
++// with the API key itself (the edge's MinerU port) sends its client's pass here,
++// so the request still works when the booking service is off or down.
++const passHeader = "X-Gq-Pass"
++
 +// CreateModelAuthMiddleware is CreateAuthMiddleware for routes that use a model:
-+// there, the pass of a running booking works as an API key too.
++// there, the pass of a running booking works as an API key too, and a request
++// with an API key may name its booking in the X-Gq-Pass header.
 +func CreateModelAuthMiddleware(s *Server) chain.Middleware {
 +	stock := CreateAuthMiddleware(s.cfg)
 +	return func(next http.Handler) http.Handler {
-+		fallback := stock(next)
++		fallback := stock(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			pass := r.Header.Get(passHeader)
++			r.Header.Del(passHeader)
++			if pass == "" || s.booking == nil || !s.cfg.Booking.Enabled {
++				next.ServeHTTP(w, r)
++				return
++			}
++			k, err := s.booking.findPass(r.Context(), pass)
++			switch {
++			case errors.Is(err, errBookingDown):
++				// The key already admits the request: serve it as one without a booking.
++				next.ServeHTTP(w, r)
++			case err != nil:
++				swaputil.SendResponse(w, r, http.StatusForbidden, err.Error())
++			default:
++				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), bookingContextKey{}, k)))
++			}
++		}))
 +		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 +			pass := swaputil.ExtractAPIKey(r)
-+			if s.booking == nil || !strings.HasPrefix(pass, passPrefix) {
++			if s.booking == nil || !s.cfg.Booking.Enabled || !strings.HasPrefix(pass, passPrefix) {
 +				fallback.ServeHTTP(w, r)
 +				return
 +			}
++			r.Header.Del(passHeader)
 +			k, err := s.booking.findPass(r.Context(), pass)
 +			if errors.Is(err, errBookingDown) {
 +				w.Header().Set("Retry-After", bookingRetryAfter)
@@ -751,7 +885,9 @@ index 0000000..1ebd3ee
 +					return
 +				}
 +				targets = allowed
-+			} else {
++			} else if b.cfg.Enabled && b.trusted() {
++				// Without the booking service, or while it is down, nobody can book:
++				// neither refuse nor report.
 +				if b.cfg.Mode == config.BookingModeEnforce {
 +					swaputil.SendResponse(w, r, http.StatusForbidden,
 +						fmt.Sprintf("model %s needs a booking: gq run -c llm=%s -e <time> -- <command>, and send $GQ_PASS as the API key", model, model))
@@ -777,6 +913,8 @@ index 0000000..1ebd3ee
 +				return
 +			}
 +			s.proxylog.Debugf("booking: %s placed on %s", model, target)
++			// Tells the client which model ID, and so which card, served it.
++			w.Header().Set("X-Placed-Model", target)
 +			next.ServeHTTP(w, withSelectorContext(updated, model))
 +		})
 +	}
@@ -804,10 +942,10 @@ index 0000000..1ebd3ee
 +}
 diff --git a/internal/server/booking_test.go b/internal/server/booking_test.go
 new file mode 100644
-index 0000000..4c2fbc9
+index 0000000..c7da0f5
 --- /dev/null
 +++ b/internal/server/booking_test.go
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,531 @@
 +package server
 +
 +import (
@@ -818,6 +956,7 @@ index 0000000..4c2fbc9
 +	"io"
 +	"net/http"
 +	"net/http/httptest"
++	"regexp"
 +	"strings"
 +	"sync"
 +	"testing"
@@ -838,11 +977,14 @@ index 0000000..4c2fbc9
 +  c2.y: {cmd: "echo ${PORT}"}
 +  big: {cmd: "echo ${PORT}"}
 +  a2.m: {cmd: "echo ${PORT}"}
++  a4.m: {cmd: "echo ${PORT}"}
++  a4.c: {cmd: "echo ${PORT}"}
 +selectors:
 +  x: {strategy: place, targets: [c0.x, c2.x]}
 +  y: {strategy: place, targets: [c0.y, c2.y]}
-+  m: {strategy: place, targets: [a2.m]}
++  m: {strategy: place, targets: [a2.m, a4.m]}
 +booking:
++  enabled: true
 +  url: URL
 +  mode: MODE
 +  services: {mineru: m}
@@ -850,6 +992,7 @@ index 0000000..4c2fbc9
 +    GPU-0: {gb: 24, index: 1, models: [c0.x, c0.y, big]}
 +    GPU-2: {gb: 24, index: 0, models: [c2.x, c2.y, big]}
 +    GPU-A: {gb: 12, index: 2, models: [a2.m], shared: {a2.m: 6}}
++    GPU-B: {gb: 12, index: 4, models: [a4.c, a4.m], shared: {a4.m: 6}}
 +`
 +
 +// syncRouter is a LocalRouter whose running set can change during a test.
@@ -859,6 +1002,7 @@ index 0000000..4c2fbc9
 +	up       map[string]process.ProcessState
 +	unloaded []string
 +	onServe  func(body string)
++	header   http.Header // of the last request served
 +}
 +
 +func (r *syncRouter) RunningModels() map[string]process.ProcessState {
@@ -888,6 +1032,9 @@ index 0000000..4c2fbc9
 +
 +func (r *syncRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 +	body, _ := io.ReadAll(req.Body)
++	r.mu.Lock()
++	r.header = req.Header.Clone()
++	r.mu.Unlock()
 +	if r.onServe != nil {
 +		r.onServe(string(body))
 +	}
@@ -898,7 +1045,21 @@ index 0000000..4c2fbc9
 +	mu   sync.Mutex
 +	doc  bookingsDoc
 +	down bool
++	hang time.Duration // answer this late, or never if the caller gives up first
++	hits int
 +	srv  *httptest.Server
++}
++
++func (g *fakeGQ) setHang(d time.Duration) {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	g.hang = d
++}
++
++func (g *fakeGQ) calls() int {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	return g.hits
 +}
 +
 +func (g *fakeGQ) set(f func(*bookingsDoc)) {
@@ -918,9 +1079,23 @@ index 0000000..4c2fbc9
 +}
 +
 +func newBookingTest(t *testing.T, mode string) (*Server, *syncRouter, *fakeGQ) {
++	return newBookingTestWith(t, mode, nil)
++}
++
++// newBookingTestWith edits the config text before it is loaded.
++func newBookingTestWith(t *testing.T, mode string, edit func(string) string) (*Server, *syncRouter, *fakeGQ) {
 +	t.Helper()
 +	g := &fakeGQ{doc: bookingsDoc{Version: 1, Bookings: []booking{}}}
 +	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		g.mu.Lock()
++		g.hits++
++		hang := g.hang
++		g.mu.Unlock()
++		select {
++		case <-r.Context().Done():
++			return
++		case <-time.After(hang):
++		}
 +		g.mu.Lock()
 +		defer g.mu.Unlock()
 +		if g.down {
@@ -931,9 +1106,12 @@ index 0000000..4c2fbc9
 +	}))
 +	t.Cleanup(g.srv.Close)
 +	y := strings.NewReplacer("URL", g.srv.URL, "MODE", mode).Replace(bookingTestYAML)
++	if edit != nil {
++		y = edit(y)
++	}
 +	cfg, err := config.LoadConfigFromReader(strings.NewReader(y))
 +	require.NoError(t, err)
-+	local := &syncRouter{stubRouter: newStubRouter([]string{"c0.x", "c2.x", "c0.y", "c2.y", "big", "a2.m"}, ""),
++	local := &syncRouter{stubRouter: newStubRouter([]string{"c0.x", "c2.x", "c0.y", "c2.y", "big", "a2.m", "a4.m", "a4.c"}, ""),
 +		up: map[string]process.ProcessState{}}
 +	s := newTestServer(local.stubRouter, newStubRouter(nil, ""))
 +	s.local = local
@@ -988,9 +1166,33 @@ index 0000000..4c2fbc9
 +			}, want: ""},
 +		{name: "paused card", model: "x", doc: func(d *bookingsDoc) { d.PausedGPUs = []int{1} }, want: "c2.x"},
 +		{name: "shared card with room", model: "m",
-+			doc: func(d *bookingsDoc) { d.Direct = []directJob{{UUID: "GPU-A", GB: 6}} }, want: "a2.m"},
++			doc: func(d *bookingsDoc) {
++				d.Direct = []directJob{{UUID: "GPU-A", GB: 6}, {UUID: "GPU-B", Exclusive: true}}
++			}, want: "a2.m"},
 +		{name: "shared card too full", model: "m",
-+			doc: func(d *bookingsDoc) { d.Direct = []directJob{{UUID: "GPU-A", GB: 4}, {UUID: "GPU-A", GB: 3}} }, want: ""},
++			doc: func(d *bookingsDoc) {
++				d.Direct = []directJob{{UUID: "GPU-A", GB: 4}, {UUID: "GPU-A", GB: 3}, {UUID: "GPU-B", Exclusive: true}}
++			}, want: ""},
++		{name: "shared model, first free card", model: "m", want: "a2.m"},
++		{name: "shared model avoids a card with a direct job", model: "m",
++			doc: func(d *bookingsDoc) { d.Direct = []directJob{{UUID: "GPU-A", GB: 2}} }, want: "a4.m"},
++		{name: "shared model, direct job known by index only", model: "m",
++			doc: func(d *bookingsDoc) { d.Direct = []directJob{{GPU: 2, GB: 2}} }, want: "a4.m"},
++		{name: "shared model stays where it is loaded", model: "m", up: map[string]process.ProcessState{"a4.m": ready},
++			want: "a4.m"},
++		{name: "shared model evicts an idle model before sharing with a direct job", model: "m",
++			up:  map[string]process.ProcessState{"a4.c": ready},
++			doc: func(d *bookingsDoc) { d.Direct = []directJob{{UUID: "GPU-A", GB: 2}} }, want: "a4.m"},
++		{name: "shared model shares with a direct job before evicting a booked model", model: "m",
++			up: map[string]process.ProcessState{"a4.c": ready},
++			doc: func(d *bookingsDoc) {
++				d.Direct = []directJob{{UUID: "GPU-A", GB: 2}}
++				d.Bookings = []booking{book("1", "p", "a4.c")}
++			}, want: "a2.m"},
++		{name: "shared model, paused card skipped", model: "m", doc: func(d *bookingsDoc) { d.PausedGPUs = []int{2} },
++			want: "a4.m"},
++		{name: "free card of a booked model comes after a free card", model: "x",
++			doc: func(d *bookingsDoc) { d.Bookings = []booking{book("1", "p", "c0.y")} }, want: "c2.x"},
 +		{name: "booked two-card model blocks both", model: "x", up: map[string]process.ProcessState{"big": ready},
 +			doc: func(d *bookingsDoc) { d.Bookings = []booking{book("1", "p", "big")} }, want: ""},
 +		{name: "idle two-card model gives way", model: "x", up: map[string]process.ProcessState{"big": ready}, want: "c0.x"},
@@ -1018,6 +1220,7 @@ index 0000000..4c2fbc9
 +			}
 +			assert.Equal(t, 200, w.Code)
 +			assert.Contains(t, w.Body.String(), `"`+tc.want+`"`)
++			assert.Equal(t, tc.want, w.Header().Get("X-Placed-Model"))
 +			assert.Empty(t, s.booking.reserved)
 +			assert.Empty(t, s.booking.active)
 +		})
@@ -1094,6 +1297,9 @@ index 0000000..4c2fbc9
 +func TestBooking_ReportModeLetsUnbookedThrough(t *testing.T) {
 +	s, _, _ := newBookingTest(t, "report")
 +	assert.Equal(t, 200, ask(s, "shared", "x").Code)
++	assert.Empty(t, s.booking.reported, "reported before the bookings were known")
++	require.NoError(t, s.booking.fetch(context.Background(), nil, 0))
++	assert.Equal(t, 200, ask(s, "shared", "x").Code)
 +	assert.Len(t, s.booking.reported, 1)
 +}
 +
@@ -1166,8 +1372,113 @@ index 0000000..4c2fbc9
 +	assert.Nil(t, newBookingManager(s))
 +	s.booking.begin("a")()
 +}
++
++func askWith(s *Server, key, model, pass string) *httptest.ResponseRecorder {
++	r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"`+model+`"}`))
++	r.Header.Set("Content-Type", "application/json")
++	r.Header.Set("Authorization", "Bearer "+key)
++	if pass != "" {
++		r.Header.Set(passHeader, pass)
++	}
++	w := httptest.NewRecorder()
++	s.ServeHTTP(w, r)
++	return w
++}
++
++// enabled: false is the behaviour without the booking service: no call to it,
++// placement on loaded or free devices only, no passes, no refusal.
++func TestBooking_Disabled(t *testing.T) {
++	for _, edit := range []func(string) string{
++		func(y string) string { return strings.Replace(y, "enabled: true", "enabled: false", 1) },
++		// Off is the default, and needs no URL.
++		func(y string) string {
++			return regexp.MustCompile(`(?m)^  (enabled|url): .*\n`).ReplaceAllString(y, "")
++		},
++	} {
++		s, local, g := newBookingTestWith(t, "enforce", edit)
++		require.False(t, s.cfg.Booking.Enabled)
++		g.set(func(d *bookingsDoc) {
++			d.Direct = []directJob{{UUID: "GPU-A", Exclusive: true}}
++			d.Bookings = []booking{book("1", "gqp_one", "x")}
++		})
++
++		w := ask(s, "shared", "x")
++		assert.Equal(t, 200, w.Code, "enforce applies only with the booking service")
++		assert.Equal(t, "c0.x", w.Header().Get("X-Placed-Model"))
++		assert.Equal(t, 401, ask(s, "gqp_one", "x").Code, "a pass is no key without the booking service")
++
++		w = askWith(s, "shared", "m", "gqp_wrong")
++		assert.Equal(t, 200, w.Code, "X-Gq-Pass is ignored")
++		assert.Equal(t, "a2.m", w.Header().Get("X-Placed-Model"), "direct jobs are not known")
++		assert.Empty(t, local.header.Get(passHeader), "X-Gq-Pass reached the upstream")
++
++		local.up = map[string]process.ProcessState{"c0.y": process.StateReady, "c2.y": process.StateReady}
++		assert.Equal(t, 503, ask(s, "shared", "x").Code, "nothing is evicted")
++		assert.Empty(t, s.booking.reported)
++		assert.Zero(t, g.calls(), "the booking service was called")
++	}
++}
++
++// A booking service that hangs costs one request the normal timeout, later ones
++// only a short probe; after fallbackAfter its last bookings are no longer used.
++func TestBooking_FallbackWhenTheServiceHangs(t *testing.T) {
++	s, _, g := newBookingTestWith(t, "enforce", func(y string) string {
++		return strings.Replace(y, "enabled: true", "enabled: true\n  fallbackAfter: 1", 1)
++	})
++	g.set(func(d *bookingsDoc) {
++		d.Direct = []directJob{{UUID: "GPU-0", Exclusive: true}}
++		d.Bookings = []booking{book("1", "gqp_one", "x")}
++	})
++	require.NoError(t, s.booking.fetch(context.Background(), nil, 0))
++	g.setHang(time.Minute)
++
++	timed := func(f func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, time.Duration) {
++		start := time.Now()
++		w := f()
++		return w, time.Since(start)
++	}
++	w, took := timed(func() *httptest.ResponseRecorder { return ask(s, "gqp_one", "x") })
++	assert.Equal(t, 200, w.Code)
++	assert.Equal(t, "c2.x", w.Header().Get("X-Placed-Model"), "the last bookings are used at first")
++	assert.Less(t, took, bookingFreshWait+time.Second)
++
++	w, took = timed(func() *httptest.ResponseRecorder { return ask(s, "gqp_one", "x") })
++	assert.Equal(t, "c2.x", w.Header().Get("X-Placed-Model"))
++	assert.Less(t, took, bookingProbeWait+300*time.Millisecond, "waited the full timeout for a service that is known to be down")
++	assert.Equal(t, 403, ask(s, "shared", "x").Code, "still enforced within fallbackAfter")
++	_, took = timed(func() *httptest.ResponseRecorder { return ask(s, "gqp_new", "x") })
++	assert.Less(t, took, bookingProbeWait+300*time.Millisecond)
++
++	time.Sleep(1100 * time.Millisecond)
++	w, took = timed(func() *httptest.ResponseRecorder { return ask(s, "shared", "x") })
++	assert.Equal(t, 200, w.Code, "refused without bookings to go by")
++	assert.Equal(t, "c0.x", w.Header().Get("X-Placed-Model"), "an old direct job still counted")
++	assert.Less(t, took, bookingProbeWait+300*time.Millisecond)
++	assert.Equal(t, 200, ask(s, "gqp_one", "x").Code, "a known pass stopped working")
++	assert.Equal(t, 503, ask(s, "gqp_new", "x").Code, "an unknown pass can't be checked")
++	assert.Equal(t, 200, askWith(s, "shared", "x", "gqp_new").Code, "with a key, an unknown pass is ignored")
++
++	g.setHang(0)
++	require.NoError(t, s.booking.fetch(context.Background(), nil, 0))
++	assert.Equal(t, 403, ask(s, "shared", "x").Code, "enforced again once the service answers")
++}
++
++// X-Gq-Pass names the booking of a request that has an API key.
++func TestBooking_PassHeader(t *testing.T) {
++	s, local, g := newBookingTest(t, "enforce")
++	g.set(func(d *bookingsDoc) {
++		d.Bookings = []booking{{ID: "2", Services: []string{"mineru"}, PassSHA256: hashPass("gqp_two")}}
++	})
++	w := askWith(s, "shared", "m", "gqp_two")
++	assert.Equal(t, 200, w.Code)
++	assert.Empty(t, local.header.Get(passHeader), "X-Gq-Pass reached the upstream")
++	assert.Equal(t, 403, askWith(s, "shared", "m", "gqp_wrong").Code)
++	assert.Equal(t, 403, askWith(s, "shared", "x", "gqp_two").Code, "the booking does not cover x")
++	assert.Equal(t, 403, ask(s, "shared", "m").Code, "enforce without a pass")
++	assert.Equal(t, 401, askWith(s, "nonsense", "m", "gqp_two").Code, "the header is no key")
++}
 diff --git a/internal/server/server.go b/internal/server/server.go
-index 585852e..cd9e4e8 100644
+index 585852e..95da06c 100644
 --- a/internal/server/server.go
 +++ b/internal/server/server.go
 @@ -35,6 +35,7 @@ type Server struct {
@@ -1182,7 +1493,7 @@ index 585852e..cd9e4e8 100644
  	}
  	s.tools = tools
  
-+	if s.booking = newBookingManager(s); s.booking != nil {
++	if s.booking = newBookingManager(s); s.booking != nil && s.cfg.Booking.Enabled {
 +		go s.booking.run(s.shutdownCtx)
 +	}
 +

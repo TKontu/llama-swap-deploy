@@ -62,19 +62,28 @@ models:
     ttl: 3
     concurrencyLimit: 32
     unlisted: true
+  "a4.mineru":
+    cmd: python3 fake_mineru.py ${PORT} ${MODEL_ID}
+    proxy: http://127.0.0.1:${PORT}
+    checkEndpoint: /health
+    ttl: 3
+    concurrencyLimit: 32
+    unlisted: true
 # As in gen_config.py -> booking_block.
 selectors:
   "llm": {strategy: place, targets: ["c0.llm", "c2.llm"]}
   "other": {strategy: place, targets: ["c0.other", "c2.other"]}
-  "mineru": {strategy: place, targets: ["a2.mineru"]}
+  "mineru": {strategy: place, targets: ["a2.mineru", "a4.mineru"]}
 booking:
+  enabled: true   # run.py turns it off for the GQ_OFF_CASES
   url: http://127.0.0.1:19401/bookings
   mode: report
   services: {mineru: mineru}
   devices:
     "GPU-c0": {gb: 24, index: 1, models: ["c0.llm", "c0.other", "wholebox"]}
     "GPU-c2": {gb: 24, index: 0, models: ["c2.llm", "c2.other", "c2.comfyui", "wholebox"]}
-    "GPU-a2": {gb: 12, index: 2, models: ["a2.mineru"], shared: {"a2.mineru": 6}}
+    "GPU-a2": {gb: 12, index: 2, models: ["a2.mineru"]}
+    "GPU-a4": {gb: 12, index: 4, models: ["a4.comfyui", "a4.mineru"]}
 routing:
   router:
     use: matrix
@@ -83,3 +92,5 @@ routing:
         sets:
           cards: "(c0.llm | c0.other) & (c2.llm | c2.other | c2.comfyui) & a4.comfyui & a2.mineru"
           wholebox: "(wholebox) & a4.comfyui & a2.mineru"
+          cards_a4: "(c0.llm | c0.other) & (c2.llm | c2.other | c2.comfyui) & a4.mineru"
+          wholebox_a4: "(wholebox) & a4.mineru"

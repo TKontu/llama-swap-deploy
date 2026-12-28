@@ -79,15 +79,16 @@ that are mounted into them.
 |-----|------|------|------|-----|--------------|
 | 0 | RTX 3090 | 24 GB | `GPU-094f1ca3-2155-7b04-b5aa-4abae3b5ffeb` | `06:10` | `c2` (`CARD2`) |
 | 1 | RTX 3090 | 24 GB | `GPU-a8c640ca-4d44-440b-5caf-28eca88ea7c1` | `06:11` | `c0` (`CARD0`) |
-| 2 | RTX A2000 | 12 GB | `GPU-689f1c3c-d1f7-f348-29d3-90c12a0b5d43` | `06:1B` | `a2` (`A2000_2`) — MinerU only, on request |
+| 2 | RTX A2000 | 12 GB | `GPU-689f1c3c-d1f7-f348-29d3-90c12a0b5d43` | `06:1B` | `a2` (`A2000_2`) — MinerU only, on request (first choice) |
 | 3 | RTX A2000 | 12 GB | `GPU-690062e6-be81-ab00-ebd3-7181cafcea4a` | `06:1C` | **off-limits** |
-| 4 | RTX A2000 | 12 GB | `GPU-037627b2-a49d-77c6-4b97-dc914ce581e9` | `08:0D` | `a4` (`A2000_4`) — ComfyUI only |
+| 4 | RTX A2000 | 12 GB | `GPU-037627b2-a49d-77c6-4b97-dc914ce581e9` | `08:0D` | `a4` (`A2000_4`) — ComfyUI, and MinerU when GPU 2 is taken |
 
 **A2000 3 belongs to TEI (bge-m3) + Infinity (bge-m3 + bge-reranker-v2-m3), ~4.8 GiB, outside
 llama-swap. This deployment must never use it.** GPU 2 runs **MinerU only** (`a2.mineru`, ~10 GiB
 while loaded), started on request since 2026-12-13 and free the rest of the time. GPU 4, the spare, was
-released to this deployment on 2026-09-27 for **ComfyUI only** (`a4.comfyui`, see "ComfyUI"
-below); no LLM goes on it.
+released to this deployment on 2026-09-27 for **ComfyUI** (`a4.comfyui`, see "ComfyUI"
+below); no LLM goes on it. Since 2026-12-28 MinerU may load there too (`a4.mineru`) when a `gq` lease or
+a pause takes GPU 2: llama-swap chooses the card when MinerU loads (see "MinerU").
 
 As of 2026-09-15 (driver 595.84, CUDA 13.2): two more A2000s, and the cards reordered. The
 `c0`/`c2` labels are **card identities bound to UUIDs**, named after the indices the 3090s had
@@ -440,13 +441,29 @@ the card on every request, in this order:
 4. none: HTTP 503 with `Retry-After`
 
 Cards held by direct GPU jobs or paused in `gq` are skipped. Reserve the model with `gq` first: a booked
-model is never unloaded for a plain-name request of someone else.
+model is never unloaded for a plain-name request of someone else. The free card of another model's
+booking comes after the other free and idle cards. The response header `X-Placed-Model` names the model
+id, and so the card, that served a plain-name request.
 
 - `c0.<model>` / `c2.<model>` still work, pin the card, and evict as before, also a booked model.
 - When the last booking of a model ends, llama-swap unloads it after its running requests finish.
 - Requests without a booking work, but are logged: `docker logs llama-swap 2>&1 | grep 'without a booking'`.
-- llama-swap reads the bookings from `GQ_BOOKINGS_URL` (stack variable). Without an answer there, plain
-  names use only empty cards and evict nothing.
+- llama-swap reads the bookings from `GQ_BOOKINGS_URL` (stack variable), with `booking.enabled: true`
+  (`GQ_BOOKING` in `gen_config.py`, on in the deployed config). See "Without gq" below.
+
+#### Without gq
+
+`GQ_BOOKING = False` in `gen_config.py` writes `booking.enabled: false`. llama-swap then makes no call to
+`gq`: plain names use only the card where the model is loaded or an empty one and evict nothing, leases
+and pauses are not known, a `gqp_` pass is not accepted as a key (401), and nothing is reported or
+refused. The edge's MinerU port still works for clients that send a pass. `GQ_BOOKINGS_URL` is then not
+needed. The patch's own default, without the line, is off.
+
+With it on and `gq` not answering, the first request that asks it waits at most 2 s; after that each
+cold start or unknown pass only probes it for 200 ms, until `gq` answers again. It keeps using the last bookings for
+`booking.fallbackAfter` seconds (10), then acts as with it off. Passes it already knows keep working;
+an unknown pass sent as the key gets 503 + `Retry-After`; an unknown pass next to the key (the MinerU
+port, `X-Gq-Pass`) is ignored.
 
 This needs our patch on llama-swap: [`docker/llama-swap/`](./docker/llama-swap/README.md). The old
 `pairNN.*` and `x2extract.*` names were removed on 2026-09-20.
@@ -970,11 +987,33 @@ prompt (same seed) returns in ~0.5 s without rendering — vary the seed when be
 
 ## MinerU (PDF parsing, loaded on request)
 
-`a2.mineru` runs `alexsuntop/mineru:3.1.0` on GPU 2. It starts on the first parse and unloads 15 min
-after the last request, so the card is free in between. It never evicts an LLM or ComfyUI, and
-nothing evicts it.
+MinerU runs `alexsuntop/mineru:3.1.0` on an A2000. It starts on the first parse and unloads 15 min
+after the last request, so the card is free in between. It never evicts an LLM.
 
-Clients use the **edge's MinerU port**, which speaks MinerU's own API and needs no key:
+**Which card.** The edge asks llama-swap for the plain name `mineru`, and llama-swap chooses when
+MinerU loads (as under "Plain model names"):
+
+1. the card where MinerU is already loaded (`a2.mineru` or `a4.mineru`);
+2. GPU 2 (`a2.mineru`), then GPU 4 (`a4.mineru`), if free: no `gq` lease, no pause, no booking of
+   another model on it, nothing loaded;
+3. GPU 4 with an idle, unbooked `a4.comfyui`, which MinerU then evicts;
+4. otherwise 503 with `Retry-After`.
+
+**Never next to a `gq` lease**, however small: MinerU needs ~10.4 GiB (vLLM reserves ~9.2 GiB at
+`--gpu-memory-utilization 0.8`, parsing ~1.2 GiB more), and a parse ran out of memory on 2026-12-28 with
+1.2 GiB taken by another job. With `gq` off or down, leases are not known (README → "Without gq").
+
+Only one copy runs at a time (the matrix has no set with both), so every poll of a background task
+reaches the copy that holds it. Each response carries `X-Placed-Model: a2.mineru` or `a4.mineru`, and
+`GET /running` on `:9292` (with the key) lists the loaded one. GPU 3 (TEI + Infinity) is never used.
+
+**On GPU 4, MinerU shares the card with ComfyUI.** A ComfyUI request waits for running MinerU
+requests, then evicts MinerU. `/file_parse` is therefore safe, but a `/tasks` job is lost if a render
+starts between two polls. Use `/file_parse` where you can.
+
+Clients use the **edge's MinerU port**, which speaks MinerU's own API and needs no key. A client may send
+its `gq` pass as `Authorization: Bearer gqp_…`: the edge forwards it as `X-Gq-Pass` next to the shared key,
+so llama-swap checks it (a wrong one gets 403) while `gq` answers, and ignores it otherwise:
 
 | Path | Behaviour |
 |---|---|
@@ -989,8 +1028,9 @@ Clients use the **edge's MinerU port**, which speaks MinerU's own API and needs 
 - **`/tasks` needs polling.** llama-swap can't see a background parse. Each poll restarts the 15 min;
   a client that stays away longer loses the job and its result.
 - **One parse load at a time is still the rule** for shared use: take the `gq` lease first.
-- `/upstream/a2.mineru/…` on `:9292` works too, with the API key. Don't poll `/health` there: it
-  loads MinerU and keeps it loaded.
+- `/upstream/mineru/…` on `:9292` works too, with the API key (`/upstream/a2.mineru/…` pins the card
+  and swaps a copy on the other card out). Don't poll `/health` there: it loads MinerU and keeps it
+  loaded.
 
 ### Switching over from the always-on container
 

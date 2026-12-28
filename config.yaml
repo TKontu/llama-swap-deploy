@@ -1305,11 +1305,31 @@ models:
     compat:
       ignoreWebsockets: true
 
-  # ===== MinerU (PDF parsing, own A2000; reached via the edge — see MINERU_ID) =====
+  # ===== MinerU (PDF parsing, one entry per A2000 it may use; reached via the edge — see MINERU_NAME) =====
   "a2.mineru":
     cmd: |
       docker run --rm --name ${MODEL_ID}
       --gpus '"device=GPU-689f1c3c-d1f7-f348-29d3-90c12a0b5d43"'
+      --ipc host
+      --ulimit memlock=-1 --ulimit stack=67108864
+      -e MINERU_MODEL_SOURCE=local
+      -p 127.0.0.1:${PORT}:8000
+      --entrypoint mineru-api
+      alexsuntop/mineru:3.1.0
+      --host 0.0.0.0 --port 8000
+      --gpu-memory-utilization 0.8
+    cmdStop: docker stop ${MODEL_ID}
+    proxy: http://127.0.0.1:${PORT}
+    checkEndpoint: /health
+    ttl: 900
+    unloadTimeout: 30
+    concurrencyLimit: 32
+    unlisted: true
+
+  "a4.mineru":
+    cmd: |
+      docker run --rm --name ${MODEL_ID}
+      --gpus '"device=GPU-037627b2-a49d-77c6-4b97-dc914ce581e9"'
       --ipc host
       --ulimit memlock=-1 --ulimit stack=67108864
       -e MINERU_MODEL_SOURCE=local
@@ -1422,8 +1442,10 @@ selectors:
     strategy: place
     targets:
       - "a2.mineru"
+      - "a4.mineru"
 
 booking:
+  enabled: true   # GQ_BOOKING in gen_config.py
   url: "${env.GQ_BOOKINGS_URL}"
   mode: report   # enforce = refuse requests without a booking (SPEC-gpu-booking.md)
   services:
@@ -1498,11 +1520,10 @@ booking:
       gb: 12
       index: 2
       models: ["a2.mineru"]
-      shared: {"a2.mineru": 6}
     "GPU-037627b2-a49d-77c6-4b97-dc914ce581e9":
       gb: 12
       index: 4
-      models: ["a4.comfyui"]
+      models: ["a4.comfyui", "a4.mineru"]
 
 routing:
   router:
@@ -1565,3 +1586,56 @@ routing:
             )
             & a4.comfyui
             & a2.mineru
+          cards_a4: >-
+            (c0.gemma-26b
+              | c0.gemma-e4b
+              | c0.qwen3.5-4b
+              | c0.qwen3.5-4b-bf16
+              | c0.ministral-3-14b
+              | c0.qwythos-v2
+              | c0.qwen3.8-27b
+              | c0.qwen3.8-27b-text
+              | c0.qwen3.8-27b-int4
+              | c0.qwen3.8-27b-hq
+              | c0.qwen3.8-27b-hq-fast
+              | c0.muse-glimmer
+              | c0.granite-4.1-30b
+              | c0.qwen4-35b-a3b
+              | c0.qwen4-35b-a3b-iq4
+              | c0.inkling-2-mini
+              | c0.gemma-26b-gguf
+              | c0.qwen3.5-4b-gguf
+            )
+            & (c2.gemma-26b
+              | c2.gemma-e4b
+              | c2.qwen3.5-4b
+              | c2.qwen3.5-4b-bf16
+              | c2.ministral-3-14b
+              | c2.qwythos-v2
+              | c2.qwen3.8-27b
+              | c2.qwen3.8-27b-text
+              | c2.qwen3.8-27b-int4
+              | c2.qwen3.8-27b-hq
+              | c2.qwen3.8-27b-hq-fast
+              | c2.muse-glimmer
+              | c2.granite-4.1-30b
+              | c2.qwen4-35b-a3b
+              | c2.qwen4-35b-a3b-iq4
+              | c2.inkling-2-mini
+              | c2.gemma-26b-gguf
+              | c2.qwen3.5-4b-gguf
+              | c2.comfyui
+            )
+            & a4.mineru
+          wholebox_a4: >-
+            (Qwen3.6-35B-A3B-AWQ-4bit
+              | Qwen3.6-35B-A3B-32k-128seqs
+              | Muse-Glimmer-30B-split
+              | Qwen3.8-27B-split
+              | qwen4-35b-a3b-split
+              | deepseek-v4-flash
+              | gpt-oss-120b
+              | qwen3.8-flash-next
+              | glm-5.3-flash
+            )
+            & a4.mineru
