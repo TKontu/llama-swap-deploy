@@ -46,15 +46,16 @@ only customization we carry is a 2-line Dockerfile that adds the `docker` CLI.
 |-----|------|------|------|-----|--------------|
 | 0 | RTX 3090 | 24 GB | `GPU-094f1ca3-2155-7b04-b5aa-4abae3b5ffeb` | `06:10` | `c2` (`CARD2`) |
 | 1 | RTX 3090 | 24 GB | `GPU-a8c640ca-4d44-440b-5caf-28eca88ea7c1` | `06:11` | `c0` (`CARD0`) |
-| 2 | RTX A2000 | 12 GB | `GPU-689f1c3c-d1f7-f348-29d3-90c12a0b5d43` | `06:1B` | `a2` (`A2000_2`) — MinerU only, on request |
+| 2 | RTX A2000 | 12 GB | `GPU-689f1c3c-d1f7-f348-29d3-90c12a0b5d43` | `06:1B` | `a2` (`A2000_2`) — MinerU only, on request (first choice) |
 | 3 | RTX A2000 | 12 GB | `GPU-690062e6-be81-ab00-ebd3-7181cafcea4a` | `06:1C` | **off-limits** |
-| 4 | RTX A2000 | 12 GB | `GPU-037627b2-a49d-77c6-4b97-dc914ce581e9` | `08:0D` | `a4` (`A2000_4`) — ComfyUI only |
+| 4 | RTX A2000 | 12 GB | `GPU-037627b2-a49d-77c6-4b97-dc914ce581e9` | `08:0D` | `a4` (`A2000_4`) — ComfyUI, and MinerU when GPU 2 is taken |
 
 **A2000 3 belongs to TEI (bge-m3) + Infinity (bge-m3 + bge-reranker-v2-m3), ~4.8 GiB, outside
 llama-swap. This deployment must never use it.** GPU 2 runs **MinerU only** (`a2.mineru`, ~10 GiB
 while loaded), started on request since 2026-12-13 and free the rest of the time. GPU 4, the spare, was
-released to this deployment on 2026-09-27 for **ComfyUI only** (`a4.comfyui`, see README →
-"ComfyUI"); no LLM goes on it.
+released to this deployment on 2026-09-27 for **ComfyUI** (`a4.comfyui`, see README →
+"ComfyUI"); no LLM goes on it. Since 2026-12-28 MinerU may load there instead (`a4.mineru`) when GPU 2 is
+taken; one copy at a time, card chosen by llama-swap (README → "MinerU").
 
 As of 2026-09-15 (driver 595.84, CUDA 13.2): two more A2000s, and the cards reordered. The
 `c0`/`c2` labels are **card identities bound to UUIDs**, named after the indices the 3090s had
@@ -166,7 +167,7 @@ Target layout for the primary co-load pair:
 |------|----------|----------------------------|--------|
 | 3090 #2 (`094f1ca3`) | `Qwen3.6-35B-A3B` rank 1 (TP) | 0.58 | ~14 GB |
 | 3090 #0 (`a8c640ca`) | `Qwen3.6-35B-A3B` rank 0 (TP) **+** small model | 0.58 + 0.30 | ~14 + ~7 = 21 GB |
-| A2000 GPU 4 (`037627b2`) | `a4.comfyui` only | — | — |
+| A2000 GPU 4 (`037627b2`) | `a4.comfyui`, or `a4.mineru` when GPU 2 is taken | — / 0.8 | — / ~10 GB |
 | A2000 GPU 2 (`689f1c3c`) | `a2.mineru` only, on request | 0.8 | ~10 GB |
 | A2000 GPU 3 | (not available — TEI + Infinity) | — | — |
 

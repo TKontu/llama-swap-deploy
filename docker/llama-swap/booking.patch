@@ -176,10 +176,10 @@ index b344ed2..cb3eb2e 100644
  		s.peer.ServeHTTP(w, r)
 diff --git a/internal/server/booking.go b/internal/server/booking.go
 new file mode 100644
-index 0000000..1ebd3ee
+index 0000000..335ff7e
 --- /dev/null
 +++ b/internal/server/booking.go
-@@ -0,0 +1,622 @@
+@@ -0,0 +1,661 @@
 +package server
 +
 +import (
@@ -545,6 +545,30 @@ index 0000000..1ebd3ee
 +	return false
 +}
 +
++// contested reports whether a direct job, or a booking of another model, has a
++// claim on a device of modelID. blocked lets a shared model run there anyway, if
++// it fits; place uses such a device only when no uncontested one is left.
++// Callers hold mu.
++func (b *bookingManager) contested(doc *bookingsDoc, modelID string) bool {
++	if doc == nil {
++		return false
++	}
++	for _, uuid := range b.devicesOf(modelID) {
++		d := b.cfg.Devices[uuid]
++		for _, j := range doc.Direct {
++			if j.UUID == uuid || (j.UUID == "" && j.GPU == d.Index) {
++				return true
++			}
++		}
++		for _, other := range d.Models {
++			if other != modelID && b.bookedIn(doc, other) {
++				return true
++			}
++		}
++	}
++	return false
++}
++
 +// place chooses the model ID that serves a request for one of targets, and
 +// reserves it until done is called.
 +func (b *bookingManager) place(ctx context.Context, targets []string) (target string, done func(), err error) {
@@ -567,7 +591,10 @@ index 0000000..1ebd3ee
 +	}
 +	doc := b.current()
 +
-+	best, bestIdle := "", time.Duration(-1)
++	// In order: a free device, then one whose model is idle and can be evicted.
++	// A device that a direct job or another booking has a claim on comes after
++	// both (contested), each step in the order of targets.
++	best, bestRank, bestIdle := "", 0, time.Duration(-1)
 +	for _, t := range targets {
 +		if b.blocked(doc, t) {
 +			continue
@@ -591,11 +618,21 @@ index 0000000..1ebd3ee
 +				occupied, evictable = true, false
 +			}
 +		}
-+		if !occupied {
++		if occupied && !evictable {
++			continue
++		}
++		rank := 0
++		if occupied {
++			rank = 1
++		}
++		if b.contested(doc, t) {
++			rank += 2
++		}
++		if rank == 0 {
 +			return t, b.reserve(t), nil
 +		}
-+		if evictable && idle > bestIdle {
-+			best, bestIdle = t, idle
++		if best == "" || rank < bestRank || (rank == bestRank && idle > bestIdle) {
++			best, bestRank, bestIdle = t, rank, idle
 +		}
 +	}
 +	if best == "" {
@@ -777,6 +814,8 @@ index 0000000..1ebd3ee
 +				return
 +			}
 +			s.proxylog.Debugf("booking: %s placed on %s", model, target)
++			// Tells the client which model ID, and so which card, served it.
++			w.Header().Set("X-Placed-Model", target)
 +			next.ServeHTTP(w, withSelectorContext(updated, model))
 +		})
 +	}
@@ -804,10 +843,10 @@ index 0000000..1ebd3ee
 +}
 diff --git a/internal/server/booking_test.go b/internal/server/booking_test.go
 new file mode 100644
-index 0000000..4c2fbc9
+index 0000000..e9412d9
 --- /dev/null
 +++ b/internal/server/booking_test.go
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,386 @@
 +package server
 +
 +import (
@@ -838,10 +877,12 @@ index 0000000..4c2fbc9
 +  c2.y: {cmd: "echo ${PORT}"}
 +  big: {cmd: "echo ${PORT}"}
 +  a2.m: {cmd: "echo ${PORT}"}
++  a4.m: {cmd: "echo ${PORT}"}
++  a4.c: {cmd: "echo ${PORT}"}
 +selectors:
 +  x: {strategy: place, targets: [c0.x, c2.x]}
 +  y: {strategy: place, targets: [c0.y, c2.y]}
-+  m: {strategy: place, targets: [a2.m]}
++  m: {strategy: place, targets: [a2.m, a4.m]}
 +booking:
 +  url: URL
 +  mode: MODE
@@ -850,6 +891,7 @@ index 0000000..4c2fbc9
 +    GPU-0: {gb: 24, index: 1, models: [c0.x, c0.y, big]}
 +    GPU-2: {gb: 24, index: 0, models: [c2.x, c2.y, big]}
 +    GPU-A: {gb: 12, index: 2, models: [a2.m], shared: {a2.m: 6}}
++    GPU-B: {gb: 12, index: 4, models: [a4.c, a4.m], shared: {a4.m: 6}}
 +`
 +
 +// syncRouter is a LocalRouter whose running set can change during a test.
@@ -933,7 +975,7 @@ index 0000000..4c2fbc9
 +	y := strings.NewReplacer("URL", g.srv.URL, "MODE", mode).Replace(bookingTestYAML)
 +	cfg, err := config.LoadConfigFromReader(strings.NewReader(y))
 +	require.NoError(t, err)
-+	local := &syncRouter{stubRouter: newStubRouter([]string{"c0.x", "c2.x", "c0.y", "c2.y", "big", "a2.m"}, ""),
++	local := &syncRouter{stubRouter: newStubRouter([]string{"c0.x", "c2.x", "c0.y", "c2.y", "big", "a2.m", "a4.m", "a4.c"}, ""),
 +		up: map[string]process.ProcessState{}}
 +	s := newTestServer(local.stubRouter, newStubRouter(nil, ""))
 +	s.local = local
@@ -988,9 +1030,33 @@ index 0000000..4c2fbc9
 +			}, want: ""},
 +		{name: "paused card", model: "x", doc: func(d *bookingsDoc) { d.PausedGPUs = []int{1} }, want: "c2.x"},
 +		{name: "shared card with room", model: "m",
-+			doc: func(d *bookingsDoc) { d.Direct = []directJob{{UUID: "GPU-A", GB: 6}} }, want: "a2.m"},
++			doc: func(d *bookingsDoc) {
++				d.Direct = []directJob{{UUID: "GPU-A", GB: 6}, {UUID: "GPU-B", Exclusive: true}}
++			}, want: "a2.m"},
 +		{name: "shared card too full", model: "m",
-+			doc: func(d *bookingsDoc) { d.Direct = []directJob{{UUID: "GPU-A", GB: 4}, {UUID: "GPU-A", GB: 3}} }, want: ""},
++			doc: func(d *bookingsDoc) {
++				d.Direct = []directJob{{UUID: "GPU-A", GB: 4}, {UUID: "GPU-A", GB: 3}, {UUID: "GPU-B", Exclusive: true}}
++			}, want: ""},
++		{name: "shared model, first free card", model: "m", want: "a2.m"},
++		{name: "shared model avoids a card with a direct job", model: "m",
++			doc: func(d *bookingsDoc) { d.Direct = []directJob{{UUID: "GPU-A", GB: 2}} }, want: "a4.m"},
++		{name: "shared model, direct job known by index only", model: "m",
++			doc: func(d *bookingsDoc) { d.Direct = []directJob{{GPU: 2, GB: 2}} }, want: "a4.m"},
++		{name: "shared model stays where it is loaded", model: "m", up: map[string]process.ProcessState{"a4.m": ready},
++			want: "a4.m"},
++		{name: "shared model evicts an idle model before sharing with a direct job", model: "m",
++			up:  map[string]process.ProcessState{"a4.c": ready},
++			doc: func(d *bookingsDoc) { d.Direct = []directJob{{UUID: "GPU-A", GB: 2}} }, want: "a4.m"},
++		{name: "shared model shares with a direct job before evicting a booked model", model: "m",
++			up: map[string]process.ProcessState{"a4.c": ready},
++			doc: func(d *bookingsDoc) {
++				d.Direct = []directJob{{UUID: "GPU-A", GB: 2}}
++				d.Bookings = []booking{book("1", "p", "a4.c")}
++			}, want: "a2.m"},
++		{name: "shared model, paused card skipped", model: "m", doc: func(d *bookingsDoc) { d.PausedGPUs = []int{2} },
++			want: "a4.m"},
++		{name: "free card of a booked model comes after a free card", model: "x",
++			doc: func(d *bookingsDoc) { d.Bookings = []booking{book("1", "p", "c0.y")} }, want: "c2.x"},
 +		{name: "booked two-card model blocks both", model: "x", up: map[string]process.ProcessState{"big": ready},
 +			doc: func(d *bookingsDoc) { d.Bookings = []booking{book("1", "p", "big")} }, want: ""},
 +		{name: "idle two-card model gives way", model: "x", up: map[string]process.ProcessState{"big": ready}, want: "c0.x"},
@@ -1018,6 +1084,7 @@ index 0000000..4c2fbc9
 +			}
 +			assert.Equal(t, 200, w.Code)
 +			assert.Contains(t, w.Body.String(), `"`+tc.want+`"`)
++			assert.Equal(t, tc.want, w.Header().Get("X-Placed-Model"))
 +			assert.Empty(t, s.booking.reserved)
 +			assert.Empty(t, s.booking.active)
 +		})

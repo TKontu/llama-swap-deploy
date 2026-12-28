@@ -117,6 +117,9 @@ For a plain name, in this order:
 4. otherwise 503 with `Retry-After`
 
 - Cards held by direct GPU jobs are skipped. `gq` names the card only for those jobs.
+- A model that may share its card (`shared`, MinerU) uses a card with a direct job, or with a booking of
+  another model, only after steps 1–3 found nothing: such a card ranks after every free card and after
+  every card with an idle model to evict (2026-12-28).
 - For models, `gq` books "one 3090". It reads back from llama-swap which card was used.
 - Allowed cards are set per model in `gen_config.py`. GPU 3 is never allowed for MinerU while it is
   paused; TEI and Infinity stay there.
@@ -138,8 +141,8 @@ worth offering to the upstream project.
   secrets. `?after=<version>&timeout=30` waits for a change.
 - llama-swap fetches it fresh before every cold placement. `gq` checks llama-swap's live state before it
   gives a card to a direct job.
-- `gq` reads the card from the model id in `/running` (`c0.X`, `c2.X`, `a2.mineru`). Plain names appear only
-  in requests.
+- `gq` reads the card from the model id in `/running` (`c0.X`, `c2.X`, `a2.mineru`, `a4.mineru`). Plain names
+  appear only in requests; a placed response names its model id in `X-Placed-Model`.
 
 ## If `gq` is down
 

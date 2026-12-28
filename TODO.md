@@ -280,6 +280,10 @@ Goal: the A2000 is free for other work between parses. README → "MinerU".
 - [ ] Hermes' `mineru_pdf.py` uses `/tasks`: make sure `collect` runs within 15 min of `submit`.
 - [x] GPU 2 was empty 15 min after the last parse.
 - [ ] `gq`: map `a2.` to GPU 2 and update the `mineru` service (gpuqueue session).
+- [ ] MinerU on any free A2000 (2026-12-28): `a4.mineru` when GPU 2 is taken. `gq`: map `a4.` to GPU 4
+  too, and read MinerU's card from `/running`.
+- [ ] Hermes polls `/tasks`: on GPU 4 a ComfyUI render between two polls loses the job. Move it to
+  `/file_parse`, or keep it in mind.
 
 ## Inkling 2 Mini: one-card planning model (2026-12-13)
 

@@ -621,12 +621,15 @@ def case_api_key_hold_still_opens(sim):
     check(sim.at("a4.comfyui", "stopped") is None, "the job was interrupted")
 
 
-def mineru(method, path, body=None, headers=None):
-    """A LAN client of the edge's MinerU port. http.client sends the path verbatim."""
+def mineru(method, path, body=None, headers=None, placed=False):
+    """A LAN client of the edge's MinerU port. http.client sends the path verbatim. With placed=True,
+    also returns the X-Placed-Model header: the MinerU entry, and so the card, that answered."""
     conn = httpclient.HTTPConnection("127.0.0.1", MINERU_PORT, timeout=60,
                                       source_address=("127.0.0.2", 0))
     conn.request(method, path, body=body, headers=headers or {})
     r = conn.getresponse()
+    if placed:
+        return r.status, r.read(), r.getheader("X-Placed-Model")
     return r.status, r.read()
 
 
@@ -846,6 +849,60 @@ def case_mineru_port_keeps_a_pass(sim, gq):
         check(st not in (401, 403), f"{h} was refused: {st} {body[:120]!r}")
 
 
+A2_JOB = {"gpu": 2, "uuid": "GPU-a2", "id": "d", "exclusive": False, "gb": 2}
+
+
+@with_gq
+def case_mineru_avoids_a_leased_card(sim, gq):
+    """A gq lease holds memory on a2: MinerU loads on the free a4 instead, even though it would fit
+    next to the lease. Once loaded there, it stays there, also when a2 is free again."""
+    gq.set(direct=[A2_JOB])
+    st, body, where = mineru("POST", "/file_parse", b"x", placed=True)
+    check(st == 200, f"/file_parse got {st}: {body[:200]!r}")
+    check(where == "a4.mineru", f"placed on {where}, expected a4.mineru")
+    check(sim.at("a4.mineru", "begin", "parse"), "a4.mineru did not parse")
+    gq.set(direct=[])
+    st, body, where = mineru("POST", "/tasks", b"x", {"X-Secs": "1"}, placed=True)
+    check(st == 202 and where == "a4.mineru", f"/tasks got {st} on {where}, expected a4.mineru")
+    st, body, where = mineru("GET", f"/tasks/{json.loads(body)['task_id']}", placed=True)
+    check(st == 200 and where == "a4.mineru", f"the poll got {st} on {where}")
+    check(sim.at("a2.mineru", "started") is None, "a second copy loaded on a2")
+
+
+@with_gq
+def case_mineru_one_copy_at_a_time(sim, gq):
+    """The matrix never runs two MinerU copies: asking for a2.mineru by id while a4.mineru is loaded
+    swaps it over, and a4.mineru with an idle a4.comfyui evicts ComfyUI (they share the card)."""
+    gq.set(direct=[A2_JOB])
+    check(mineru("POST", "/file_parse", b"x")[0] == 200, "the first parse failed")
+    check(sim.at("a4.mineru", "started"), "MinerU did not load on a4")
+    gq.set(direct=[])
+    st, _ = http("POST", "/upstream/a2.mineru/file_parse")
+    check(st == 200, f"a2.mineru by id got {st}")
+    stop, start = sim.at("a4.mineru", "stopped"), sim.at("a2.mineru", "started")
+    check(before(stop, start) and stop is not None, "a4.mineru was not stopped before a2.mineru started")
+
+
+@with_gq
+def case_mineru_on_a4_finishes_before_comfyui(sim, gq):
+    """MinerU on a4 shares the card with ComfyUI: a render request waits for the running parse, and
+    only then evicts MinerU."""
+    gq.set(direct=[A2_JOB])
+    done = {}
+    t = threading.Thread(target=lambda: done.update(r=mineru("POST", "/file_parse", b"x", {"X-Secs": "4"})))
+    t.start()
+    end = time.time() + 30
+    while not sim.at("a4.mineru", "begin", "parse"):
+        check(time.time() < end, "the parse never started on a4")
+        time.sleep(0.1)
+    sim.prompt("a4.comfyui", "R", 0)
+    t.join()
+    check(done["r"][0] == 200, f"the parse got {done['r'][0]}")
+    stop, end_ = sim.at("a4.mineru", "stopped"), sim.at("a4.mineru", "end", "parse")
+    check(stop is not None and before(end_, stop), "ComfyUI evicted MinerU mid-parse")
+    check(before(stop, sim.at("a4.comfyui", "started")), "ComfyUI started next to MinerU")
+
+
 def case_place_without_gq(sim):
     """gq is not running: free cards are used, nothing is evicted, card ids work as before."""
     sim.llm("llm", "a", 0).join()
@@ -892,7 +949,8 @@ CASES = [case_render_outlives_ttl, case_no_gap_at_submit, case_gateway_sequence,
          case_browser_basic_auth,
          case_mineru_health_does_not_load, case_mineru_sync_outlives_ttl,
          case_mineru_wholebox_coexists, case_mineru_async_polling, case_mineru_port_is_narrow, case_mineru_port_keeps_a_pass,
-         case_mineru_drain, case_place_uses_the_free_card, case_place_never_evicts_a_booked_model,
+         case_mineru_drain, case_mineru_avoids_a_leased_card, case_mineru_one_copy_at_a_time,
+         case_mineru_on_a4_finishes_before_comfyui, case_place_uses_the_free_card, case_place_never_evicts_a_booked_model,
          case_place_avoids_direct_jobs, case_release_unloads_after_the_last_request,
          case_pass_works_as_api_key, case_place_without_gq, case_production_config_loads]
 

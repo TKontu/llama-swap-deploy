@@ -4,6 +4,8 @@
 
 - **`place` selectors:** a plain model name goes to the card where the model is loaded, else to a free
   card, else to the card whose model has no booking and has been idle longest, else 503 + `Retry-After`.
+  A card with a direct job (only possible for a `shared` model) or a booking of another model comes last.
+  The response header `X-Placed-Model` names the chosen model id.
 - **Passes:** a running booking's pass works as an API key for the models it covers, and for nothing else.
 - **Report or enforce:** requests without a booking are logged (`mode: report`) or refused with 403
   (`mode: enforce`).
